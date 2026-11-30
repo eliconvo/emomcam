@@ -28,3 +28,6 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Architecture
+- Keep workout capture client-side: draw the camera feed and timer into a canvas recording, and add microphone audio as a separate track so cue tones are not mixed into saved files.
