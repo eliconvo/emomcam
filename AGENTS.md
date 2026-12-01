@@ -30,4 +30,4 @@ use the editor.
 <!-- LOVABLE:END -->
 
 ## Architecture
-- Keep workout capture client-side: draw the camera feed and timer into a canvas recording, and add microphone audio as a separate track so cue tones are not mixed into saved files.
+- Keep workout capture client-side: draw the camera feed and timer into a canvas recording, and mix microphone audio with interval cue tones into the saved audio track.

@@ -23,13 +23,13 @@ import {
   formatElapsedTime,
   getBeepIndex,
   getMillisecondsUntilNextBeep,
-  MAX_INTERVAL_MINUTES,
-  MIN_INTERVAL_MINUTES,
+  MAX_INTERVAL_SECONDS,
+  MIN_INTERVAL_SECONDS,
 } from "@/lib/workout-timer";
 
 type SessionPhase = "ready" | "recording" | "paused" | "finishing" | "complete";
 
-const PRESET_INTERVALS = [1, 2, 5, 10] as const;
+const PRESET_INTERVALS_SECONDS = [1, 15, 60, 300] as const;
 const CAPTURE_WIDTH = 1080;
 const CAPTURE_HEIGHT = 1350;
 
@@ -40,13 +40,13 @@ export const Route = createFileRoute("/")({
       {
         name: "description",
         content:
-          "Record training sessions with an on-video interval timer, adjustable minute cues, and your camera's original sound.",
+          "Record training sessions with an on-video timer, second-based interval cues, and beeps mixed into your microphone audio.",
       },
       { property: "og:title", content: "EMOMonster — Workout Camera" },
       {
         property: "og:description",
         content:
-          "Record training sessions with an on-video interval timer, adjustable minute cues, and your camera's original sound.",
+          "Record training sessions with an on-video timer, second-based interval cues, and beeps mixed into your microphone audio.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -61,8 +61,8 @@ function WorkoutRecorder() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
   const [phase, setPhase] = useState<SessionPhase>("ready");
-  const [intervalMinutes, setIntervalMinutes] = useState(1);
-  const [intervalDraft, setIntervalDraft] = useState("1");
+  const [intervalSeconds, setIntervalSeconds] = useState(60);
+  const [intervalDraft, setIntervalDraft] = useState("60");
   const [beepsEnabled, setBeepsEnabled] = useState(true);
   const [elapsedMilliseconds, setElapsedMilliseconds] = useState(0);
   const [isStarting, setIsStarting] = useState(false);
@@ -77,20 +77,22 @@ function WorkoutRecorder() {
   const captureVideoTrackRef = useRef<MediaStreamTrack | null>(null);
   const recordingChunksRef = useRef<Blob[]>([]);
   const audioContextRef = useRef<AudioContext | null>(null);
+  const recordingAudioDestinationRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const microphoneSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const recordingUrlRef = useRef<string | null>(null);
   const sessionStartedAtRef = useRef<number | null>(null);
   const elapsedBeforeStartRef = useRef(0);
   const lastBeepIndexRef = useRef(0);
   const timerSnapshotRef = useRef({
     elapsedMilliseconds: 0,
-    intervalMinutes: 1,
+    intervalSeconds: 60,
     phase: "ready" as SessionPhase,
   });
 
-  timerSnapshotRef.current = { elapsedMilliseconds, intervalMinutes, phase };
+  timerSnapshotRef.current = { elapsedMilliseconds, intervalSeconds, phase };
 
   const sessionLocked = phase === "recording" || phase === "paused" || phase === "finishing";
-  const nextBeepIn = getMillisecondsUntilNextBeep(elapsedMilliseconds, intervalMinutes);
+  const nextBeepIn = getMillisecondsUntilNextBeep(elapsedMilliseconds, intervalSeconds);
   const cameraStatus = cameraStream
     ? phase === "recording"
       ? "RECORDING"
@@ -107,6 +109,13 @@ function WorkoutRecorder() {
       recordingUrlRef.current = null;
     }
     setRecordingUrl(null);
+  }, []);
+
+  const cleanupRecordingAudio = useCallback(() => {
+    microphoneSourceRef.current?.disconnect();
+    microphoneSourceRef.current = null;
+    recordingAudioDestinationRef.current?.stream.getTracks().forEach((track) => track.stop());
+    recordingAudioDestinationRef.current = null;
   }, []);
 
   const openCamera = useCallback(async (facing: "environment" | "user" = cameraFacing) => {
@@ -245,7 +254,7 @@ function WorkoutRecorder() {
       const elapsed = elapsedBeforeStartRef.current + performance.now() - startedAt;
       setElapsedMilliseconds(elapsed);
 
-      const beepIndex = getBeepIndex(elapsed, intervalMinutes);
+      const beepIndex = getBeepIndex(elapsed, intervalSeconds);
       if (beepIndex > lastBeepIndexRef.current) {
         lastBeepIndexRef.current = beepIndex;
         if (beepsEnabled) playTone();
@@ -255,16 +264,17 @@ function WorkoutRecorder() {
     tick();
     const timerId = window.setInterval(tick, 50);
     return () => window.clearInterval(timerId);
-  }, [beepsEnabled, intervalMinutes, phase]);
+  }, [beepsEnabled, intervalSeconds, phase]);
 
   useEffect(() => () => {
     cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
     captureVideoTrackRef.current?.stop();
+    cleanupRecordingAudio();
     if (audioContextRef.current && audioContextRef.current.state !== "closed") {
       void audioContextRef.current.close();
     }
     if (recordingUrlRef.current) URL.revokeObjectURL(recordingUrlRef.current);
-  }, []);
+  }, [cleanupRecordingAudio]);
 
   const ensureAudioContext = useCallback(async () => {
     if (typeof window.AudioContext !== "function") {
@@ -297,6 +307,9 @@ function WorkoutRecorder() {
     gain.gain.exponentialRampToValueAtTime(0.001, startedAt + 0.22);
     oscillator.connect(gain);
     gain.connect(context.destination);
+    if (recordingAudioDestinationRef.current) {
+      gain.connect(recordingAudioDestinationRef.current);
+    }
     oscillator.start(startedAt);
     oscillator.stop(startedAt + 0.23);
     oscillator.onended = () => {
@@ -340,10 +353,22 @@ function WorkoutRecorder() {
       const captureVideoTrack = videoTracks[0];
       if (!captureVideoTrack) throw new Error("The workout video could not be captured.");
 
-      const recordedStream = new MediaStream([
-        captureVideoTrack,
-        ...cameraStream.getAudioTracks(),
-      ]);
+      const audioContext = audioContextRef.current;
+      if (!audioContext) throw new Error("Audio recording could not be prepared.");
+
+      const recordingAudioDestination = audioContext.createMediaStreamDestination();
+      recordingAudioDestinationRef.current = recordingAudioDestination;
+      const microphoneTracks = cameraStream.getAudioTracks();
+      if (microphoneTracks.length > 0) {
+        const microphoneStream = new MediaStream(microphoneTracks);
+        const microphoneSource = audioContext.createMediaStreamSource(microphoneStream);
+        microphoneSource.connect(recordingAudioDestination);
+        microphoneSourceRef.current = microphoneSource;
+      }
+
+      const recordedAudioTrack = recordingAudioDestination.stream.getAudioTracks()[0];
+      if (!recordedAudioTrack) throw new Error("The workout audio could not be captured.");
+      const recordedStream = new MediaStream([captureVideoTrack, recordedAudioTrack]);
       const mimeType = ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"].find((type) =>
         MediaRecorder.isTypeSupported(type),
       );
@@ -367,6 +392,7 @@ function WorkoutRecorder() {
 
         captureVideoTrackRef.current?.stop();
         captureVideoTrackRef.current = null;
+        cleanupRecordingAudio();
         recordingUrlRef.current = videoUrl;
         setRecordingName(`emomonster-${timestamp}.${fileExtension}`);
         setRecordingUrl(videoUrl);
@@ -386,6 +412,7 @@ function WorkoutRecorder() {
       setRecordingError(message);
       captureVideoTrackRef.current?.stop();
       captureVideoTrackRef.current = null;
+      cleanupRecordingAudio();
       setPhase("ready");
       sessionStartedAtRef.current = null;
     } finally {
@@ -449,14 +476,14 @@ function WorkoutRecorder() {
   };
 
   const setInterval = (value: number) => {
-    const safeValue = Math.min(MAX_INTERVAL_MINUTES, Math.max(MIN_INTERVAL_MINUTES, value));
-    setIntervalMinutes(safeValue);
+    const safeValue = Math.min(MAX_INTERVAL_SECONDS, Math.max(MIN_INTERVAL_SECONDS, value));
+    setIntervalSeconds(safeValue);
     setIntervalDraft(String(safeValue));
   };
 
   const commitIntervalDraft = () => {
     const parsedValue = Number(intervalDraft);
-    setInterval(Number.isFinite(parsedValue) && parsedValue > 0 ? Math.round(parsedValue) : intervalMinutes);
+    setInterval(Number.isFinite(parsedValue) && parsedValue > 0 ? Math.round(parsedValue) : intervalSeconds);
   };
 
   const isPlayingClip = phase === "complete" && recordingUrl !== null;
@@ -564,7 +591,7 @@ function WorkoutRecorder() {
               <span className={`status-pip ${cameraStream ? "status-pip-ready" : ""}`} />
               {cameraStream ? (cameraFacing === "environment" ? "BACK CAMERA" : "FRONT CAMERA") : "CAMERA STANDBY"}
             </span>
-            <span>{isPlayingClip ? "TIMER BURNED IN" : cameraStream ? "VIDEO + MIC" : "MIC STANDBY"}</span>
+              <span>{isPlayingClip ? "TIMER BURNED IN" : cameraStream ? "VIDEO + MIC + CUES" : "MIC STANDBY"}</span>
           </div>
 
           <video
@@ -600,7 +627,7 @@ function WorkoutRecorder() {
 
             <div className="interval-controls">
               <div className="interval-label-row">
-                <label htmlFor="interval-minutes" className="field-label">BEEP EVERY</label>
+                <label htmlFor="interval-seconds" className="field-label">BEEP EVERY</label>
                 <span className="next-cue">NEXT <b>{formatElapsedTime(nextBeepIn)}</b></span>
               </div>
 
@@ -611,18 +638,18 @@ function WorkoutRecorder() {
                   size="icon"
                   className="stepper-button"
                   aria-label="Decrease beep interval"
-                  onClick={() => setInterval(intervalMinutes - 1)}
-                  disabled={sessionLocked || intervalMinutes <= MIN_INTERVAL_MINUTES}
+                  onClick={() => setInterval(intervalSeconds - 1)}
+                  disabled={sessionLocked || intervalSeconds <= MIN_INTERVAL_SECONDS}
                 >
                   <Minus aria-hidden="true" />
                 </Button>
                 <Input
-                  id="interval-minutes"
+                  id="interval-seconds"
                   className="interval-input"
                   type="number"
                   inputMode="numeric"
-                  min={MIN_INTERVAL_MINUTES}
-                  max={MAX_INTERVAL_MINUTES}
+                  min={MIN_INTERVAL_SECONDS}
+                  max={MAX_INTERVAL_SECONDS}
                   step={1}
                   value={intervalDraft}
                   disabled={sessionLocked}
@@ -634,35 +661,35 @@ function WorkoutRecorder() {
                       event.currentTarget.blur();
                     }
                   }}
-                  aria-label="Beep interval in minutes"
+                  aria-label="Beep interval in seconds"
                 />
-                <span className="interval-unit">MIN</span>
+                <span className="interval-unit">SEC</span>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
                   className="stepper-button"
                   aria-label="Increase beep interval"
-                  onClick={() => setInterval(intervalMinutes + 1)}
-                  disabled={sessionLocked || intervalMinutes >= MAX_INTERVAL_MINUTES}
+                  onClick={() => setInterval(intervalSeconds + 1)}
+                  disabled={sessionLocked || intervalSeconds >= MAX_INTERVAL_SECONDS}
                 >
                   <Plus aria-hidden="true" />
                 </Button>
               </div>
 
               <div className="interval-presets" aria-label="Interval presets">
-                {PRESET_INTERVALS.map((minutes) => (
+                {PRESET_INTERVALS_SECONDS.map((seconds) => (
                   <Button
-                    key={minutes}
+                    key={seconds}
                     type="button"
-                    variant={intervalMinutes === minutes ? "default" : "secondary"}
+                    variant={intervalSeconds === seconds ? "default" : "secondary"}
                     size="sm"
                     className="preset-button"
-                    aria-pressed={intervalMinutes === minutes}
+                    aria-pressed={intervalSeconds === seconds}
                     disabled={sessionLocked}
-                    onClick={() => setInterval(minutes)}
+                    onClick={() => setInterval(seconds)}
                   >
-                    {minutes} min
+                    {seconds >= 60 && seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} sec`}
                   </Button>
                 ))}
               </div>
@@ -673,7 +700,7 @@ function WorkoutRecorder() {
                 <span className="sound-icon"><Volume2 size={17} aria-hidden="true" /></span>
                 <div>
                   <p className="sound-title">Interval beeps</p>
-                  <p className="sound-subtitle">One cue, on the minute</p>
+                  <p className="sound-subtitle">One cue, at your set interval</p>
                 </div>
               </div>
               <div className="sound-controls">
@@ -699,7 +726,7 @@ function WorkoutRecorder() {
 
             <div className="audio-note">
               <Headphones size={16} aria-hidden="true" />
-              <span>Beep stays off the recording. Headphones prevent mic pickup.</span>
+              <span>Interval beeps are included with microphone audio.</span>
             </div>
           </section>
 
@@ -765,14 +792,14 @@ function WorkoutRecorder() {
                   <span className="clip-ready-icon"><Check size={16} aria-hidden="true" /></span>
                   <div>
                     <p className="clip-ready-title">Workout clip ready</p>
-                    <p className="clip-ready-subtitle">{formatElapsedTime(elapsedMilliseconds)} · timer included</p>
+                    <p className="clip-ready-subtitle">{formatElapsedTime(elapsedMilliseconds)} · timer + cues included</p>
                   </div>
                 </div>
                 {recordingUrl && (
                   <Button asChild type="button" size="lg" className="download-action">
                     <a href={recordingUrl} download={recordingName}>
                       <Download size={18} aria-hidden="true" />
-                      Save video
+                      Save to device
                     </a>
                   </Button>
                 )}
@@ -790,7 +817,7 @@ function WorkoutRecorder() {
 
             <p className="capture-footnote">
               <span className="footnote-mark" />
-              Camera video and microphone audio stay together in the saved clip.
+              Video, microphone, and cues stay on this device. Nothing is uploaded.
             </p>
           </section>
         </aside>
