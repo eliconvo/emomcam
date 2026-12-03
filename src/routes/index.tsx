@@ -1,10 +1,13 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
   AlertCircle,
   Camera,
   Check,
+  Circle,
   Download,
   FlipHorizontal,
   Headphones,
@@ -25,28 +28,35 @@ import {
   getMillisecondsUntilNextBeep,
   MAX_INTERVAL_SECONDS,
   MIN_INTERVAL_SECONDS,
+  SUGGESTED_INTERVALS_SECONDS,
 } from "@/lib/workout-timer";
 
 type SessionPhase = "ready" | "recording" | "paused" | "finishing" | "complete";
 
-const PRESET_INTERVALS_SECONDS = [1, 15, 60, 300] as const;
+type CueSound = "foghorn" | "buzzer" | "school-bell";
+
+const CUE_SOUNDS: { value: CueSound; label: string }[] = [
+  { value: "foghorn", label: "Foghorn" },
+  { value: "buzzer", label: "Buzzer" },
+  { value: "school-bell", label: "School bell" },
+];
 const CAPTURE_WIDTH = 1080;
-const CAPTURE_HEIGHT = 1350;
+const CAPTURE_HEIGHT = 1920;
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "EMOMonster — Workout Camera" },
+      { title: "emomcam — Workout Camera" },
       {
         name: "description",
         content:
-          "Record training sessions with an on-video timer, second-based interval cues, and beeps mixed into your microphone audio.",
+          "Record training sessions in portrait with a hundredths timer and interval cues mixed into your microphone audio.",
       },
-      { property: "og:title", content: "EMOMonster — Workout Camera" },
+      { property: "og:title", content: "emomcam — Workout Camera" },
       {
         property: "og:description",
         content:
-          "Record training sessions with an on-video timer, second-based interval cues, and beeps mixed into your microphone audio.",
+          "Record training sessions in portrait with a hundredths timer and interval cues mixed into your microphone audio.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -64,10 +74,12 @@ function WorkoutRecorder() {
   const [intervalSeconds, setIntervalSeconds] = useState(60);
   const [intervalDraft, setIntervalDraft] = useState("60");
   const [beepsEnabled, setBeepsEnabled] = useState(true);
+  const [cueSound, setCueSound] = useState<CueSound>("school-bell");
+  const [cueVolume, setCueVolume] = useState(0.75);
   const [elapsedMilliseconds, setElapsedMilliseconds] = useState(0);
   const [isStarting, setIsStarting] = useState(false);
   const [recordingUrl, setRecordingUrl] = useState<string | null>(null);
-  const [recordingName, setRecordingName] = useState("emomonster-workout.webm");
+  const [recordingName, setRecordingName] = useState("emomcam-workout.webm");
   const [recordingError, setRecordingError] = useState<string | null>(null);
 
   const sourceVideoRef = useRef<HTMLVideoElement>(null);
@@ -129,10 +141,10 @@ function WorkoutRecorder() {
 
     try {
       const nextStream = await navigator.mediaDevices.getUserMedia({
-        video: {
+          video: {
           facingMode: { ideal: facing },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
+          width: { ideal: 1080 },
+          height: { ideal: 1920 },
         },
         audio: {
           echoCancellation: true,
@@ -227,7 +239,7 @@ function WorkoutRecorder() {
         context.fillText(formatElapsedTime(snapshot.elapsedMilliseconds), 76, overlayTop + 136);
 
         context.font = "600 23px sans-serif";
-        context.fillText("EMOMONSTER", 78, overlayTop + 178);
+        context.fillText("emomcam", 78, overlayTop + 178);
 
         if (snapshot.phase === "recording") {
           context.fillStyle = cameraAccent;
@@ -296,26 +308,55 @@ function WorkoutRecorder() {
     const context = audioContextRef.current;
     if (!context || context.state !== "running") return;
 
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
     const startedAt = context.currentTime;
-
-    oscillator.type = "sine";
-    oscillator.frequency.setValueAtTime(880, startedAt);
-    gain.gain.setValueAtTime(0.001, startedAt);
-    gain.gain.exponentialRampToValueAtTime(0.12, startedAt + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, startedAt + 0.22);
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-    if (recordingAudioDestinationRef.current) {
-      gain.connect(recordingAudioDestinationRef.current);
-    }
-    oscillator.start(startedAt);
-    oscillator.stop(startedAt + 0.23);
-    oscillator.onended = () => {
-      oscillator.disconnect();
-      gain.disconnect();
+    const soundProfiles: Record<CueSound, { duration: number; notes: { frequency: number; type: OscillatorType; level: number }[] }> = {
+      foghorn: {
+        duration: 1.25,
+        notes: [
+          { frequency: 98, type: "sawtooth", level: 0.52 },
+          { frequency: 147, type: "sawtooth", level: 0.32 },
+        ],
+      },
+      buzzer: {
+        duration: 0.58,
+        notes: [
+          { frequency: 220, type: "square", level: 0.42 },
+          { frequency: 277, type: "square", level: 0.2 },
+        ],
+      },
+      "school-bell": {
+        duration: 0.82,
+        notes: [
+          { frequency: 880, type: "sine", level: 0.44 },
+          { frequency: 1_174.66, type: "sine", level: 0.3 },
+          { frequency: 1_760, type: "sine", level: 0.16 },
+        ],
+      },
     };
+    const profile = soundProfiles[cueSound];
+
+    for (const note of profile.notes) {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const peak = Math.max(0.001, cueVolume * note.level);
+
+      oscillator.type = note.type;
+      oscillator.frequency.setValueAtTime(note.frequency, startedAt);
+      gain.gain.setValueAtTime(0.001, startedAt);
+      gain.gain.exponentialRampToValueAtTime(peak, startedAt + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.001, startedAt + profile.duration);
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      if (recordingAudioDestinationRef.current) {
+        gain.connect(recordingAudioDestinationRef.current);
+      }
+      oscillator.start(startedAt);
+      oscillator.stop(startedAt + profile.duration + 0.02);
+      oscillator.onended = () => {
+        oscillator.disconnect();
+        gain.disconnect();
+      };
+    }
   }
 
   const handlePreviewTone = async () => {
@@ -394,7 +435,7 @@ function WorkoutRecorder() {
         captureVideoTrackRef.current = null;
         cleanupRecordingAudio();
         recordingUrlRef.current = videoUrl;
-        setRecordingName(`emomonster-${timestamp}.${fileExtension}`);
+        setRecordingName(`emomcam-${timestamp}.${fileExtension}`);
         setRecordingUrl(videoUrl);
         setPhase("complete");
         mediaRecorderRef.current = null;
@@ -487,14 +528,16 @@ function WorkoutRecorder() {
   };
 
   const isPlayingClip = phase === "complete" && recordingUrl !== null;
-  const actionLabel = cameraStream ? "Start recording" : "Enable camera";
+  const actionLabel = "Enable camera";
+  const [elapsedMinutes = "00", elapsedSeconds = "00", elapsedHundredths = "00"] =
+    formatElapsedTime(elapsedMilliseconds).split(":");
 
   return (
     <main className="workout-app">
       <header className="app-header">
-        <div className="brand-lockup" aria-label="EMOMonster">
+        <div className="brand-lockup" aria-label="emomcam">
           <div className="brand-mark" aria-hidden="true"><span /></div>
-          <span className="brand-name">EMO<span>MONSTER</span></span>
+          <span className="brand-name">emom<span>cam</span></span>
         </div>
 
         <div className="header-status" aria-live="polite">
@@ -559,9 +602,9 @@ function WorkoutRecorder() {
             <div className="viewfinder-topline">
               <span className={`viewfinder-mode ${phase === "recording" ? "viewfinder-mode-live" : ""}`}>
                 <span className="tiny-pip" />
-                {phase === "recording" ? "REC" : phase === "complete" ? "SAVED CLIP" : "4 : 5 FRAME"}
+                {phase === "recording" ? "REC" : phase === "complete" ? "SAVED CLIP" : "9:16 PORTRAIT"}
               </span>
-              <span className="viewfinder-quality">1080<span> · </span>4:5</span>
+              <span className="viewfinder-quality">1080<span> · </span>9:16</span>
             </div>
 
             {phase === "ready" && cameraStream && (
@@ -575,6 +618,26 @@ function WorkoutRecorder() {
               <div className="preview-live-status" aria-live="off">
                 <span className="preview-overlay-label">{phase === "paused" ? "PAUSED" : "ROUND TIME"}</span>
                 <span className="preview-overlay-clock">{formatElapsedTime(elapsedMilliseconds)}</span>
+              </div>
+            )}
+
+            {cameraStream && !isPlayingClip && (phase === "ready" || phase === "recording" || phase === "paused") && (
+              <div className="camera-record-control">
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="icon"
+                  className="camera-record-button"
+                  aria-label={phase === "ready" ? "Start recording" : "Stop recording"}
+                  title={phase === "ready" ? "Start recording" : "Stop recording"}
+                  disabled={isStarting}
+                  onClick={() => {
+                    if (phase === "ready") void handleStart();
+                    else handleFinish();
+                  }}
+                >
+                  {phase === "ready" ? <Circle aria-hidden="true" /> : <Square aria-hidden="true" />}
+                </Button>
               </div>
             )}
 
@@ -619,10 +682,12 @@ function WorkoutRecorder() {
             </div>
 
             <div className="timer-readout" aria-live="off" aria-label={`Elapsed time ${formatElapsedTime(elapsedMilliseconds)}`}>
-              <span className="timer-digits">{formatElapsedTime(elapsedMilliseconds).split(":")[0]}</span>
+                <span className="timer-digits">{elapsedMinutes}</span>
               <span className="timer-colon">:</span>
-              <span className="timer-digits timer-seconds">{formatElapsedTime(elapsedMilliseconds).split(":")[1]}</span>
-              <span className="timer-unit">MIN<br />SEC</span>
+                <span className="timer-digits timer-seconds">{elapsedSeconds}</span>
+                <span className="timer-colon">:</span>
+                <span className="timer-digits timer-hundredths">{elapsedHundredths}</span>
+                <span className="timer-unit">MIN<br />SEC<br />1/100</span>
             </div>
 
             <div className="interval-controls">
@@ -678,7 +743,7 @@ function WorkoutRecorder() {
               </div>
 
               <div className="interval-presets" aria-label="Interval presets">
-                {PRESET_INTERVALS_SECONDS.map((seconds) => (
+                {SUGGESTED_INTERVALS_SECONDS.map((seconds) => (
                   <Button
                     key={seconds}
                     type="button"
@@ -689,7 +754,7 @@ function WorkoutRecorder() {
                     disabled={sessionLocked}
                     onClick={() => setInterval(seconds)}
                   >
-                    {seconds >= 60 && seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} sec`}
+                    {seconds === 60 ? "1 min" : `${seconds} sec`}
                   </Button>
                 ))}
               </div>
@@ -724,6 +789,53 @@ function WorkoutRecorder() {
               </div>
             </div>
 
+            <div className="sound-options">
+              <div className="sound-choice">
+                <span className="field-label" id="cue-sound-label">BEEP SOUND</span>
+                <Select
+                  value={cueSound}
+                  onValueChange={(value) => {
+                    if (CUE_SOUNDS.some((sound) => sound.value === value)) {
+                      setCueSound(value as CueSound);
+                    }
+                  }}
+                  disabled={sessionLocked}
+                >
+                  <SelectTrigger aria-labelledby="cue-sound-label" aria-label="Beep sound" className="sound-select">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CUE_SOUNDS.map((sound) => (
+                      <SelectItem key={sound.value} value={sound.value}>{sound.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="volume-choice">
+                <Volume2 size={16} aria-hidden="true" />
+                <Slider
+                  value={[Math.round(cueVolume * 100)]}
+                  min={0}
+                  max={100}
+                  step={5}
+                  disabled={sessionLocked}
+                  aria-label="Cue volume"
+                  onValueChange={(values) => setCueVolume((values[0] ?? 75) / 100)}
+                />
+                <span className="volume-value">{Math.round(cueVolume * 100)}%</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="max-volume-button"
+                  disabled={sessionLocked || cueVolume === 1}
+                  onClick={() => setCueVolume(1)}
+                >
+                  Max volume
+                </Button>
+              </div>
+            </div>
+
             <div className="audio-note">
               <Headphones size={16} aria-hidden="true" />
               <span>Interval beeps are included with microphone audio.</span>
@@ -743,7 +855,7 @@ function WorkoutRecorder() {
               <p className="recording-error" role="alert"><AlertCircle size={16} aria-hidden="true" />{recordingError}</p>
             )}
 
-            {phase === "ready" && (
+            {phase === "ready" && !cameraStream && (
               <Button
                 type="button"
                 size="lg"
@@ -752,7 +864,7 @@ function WorkoutRecorder() {
                 disabled={isStarting || (Boolean(cameraStream) && !cameraReady)}
               >
                 <span className="action-icon"><Camera size={20} aria-hidden="true" /></span>
-                <span>{isStarting ? "Opening camera…" : cameraStream && !cameraReady ? "Starting preview…" : actionLabel}</span>
+                <span>{isStarting ? "Opening camera…" : actionLabel}</span>
               </Button>
             )}
 
@@ -766,16 +878,6 @@ function WorkoutRecorder() {
                 >
                   {phase === "recording" ? <Pause size={19} aria-hidden="true" /> : <Play size={19} aria-hidden="true" />}
                   {phase === "recording" ? "Pause" : "Resume"}
-                </Button>
-                <Button
-                  type="button"
-                  size="lg"
-                  variant="destructive"
-                  className="finish-action"
-                  onClick={handleFinish}
-                >
-                  <Square size={17} aria-hidden="true" />
-                  Finish
                 </Button>
               </div>
             )}
@@ -824,7 +926,7 @@ function WorkoutRecorder() {
       </div>
 
       <footer className="app-footer">
-        <span>EMOMONSTER <span className="footer-divider">/</span> TRAINING CAPTURE</span>
+        <span>emomcam <span className="footer-divider">/</span> TRAINING CAPTURE</span>
         <span>YOUR WORKOUT. YOUR CAMERA.</span>
       </footer>
     </main>

@@ -81,16 +81,16 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "EMOMonster | Interval Workout Camera" },
+      { title: "emomcam | Interval Workout Camera" },
       {
         name: "description",
-        content: "A workout camera for timed interval sessions and video review.",
+        content: "A portrait workout camera for interval sessions and on-video timing.",
       },
       { name: "author", content: "Lovable" },
-      { property: "og:title", content: "EMOMonster | Interval Workout Camera" },
+      { property: "og:title", content: "emomcam | Interval Workout Camera" },
       {
         property: "og:description",
-        content: "A workout camera for timed interval sessions and video review.",
+        content: "A portrait workout camera for interval sessions and on-video timing.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
