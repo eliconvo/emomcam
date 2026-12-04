@@ -1,13 +1,24 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  COUNTDOWN_DURATION_SECONDS,
   formatElapsedTime,
+  getCountdownRemainingSeconds,
   getBeepIndex,
   getMillisecondsUntilNextBeep,
   SUGGESTED_INTERVALS_SECONDS,
 } from "@/lib/workout-timer";
 
 describe("workout interval timing", () => {
+  it("counts down from ten seconds to the timer start", () => {
+    expect(COUNTDOWN_DURATION_SECONDS).toBe(10);
+    expect(getCountdownRemainingSeconds(0)).toBe(10);
+    expect(getCountdownRemainingSeconds(999)).toBe(10);
+    expect(getCountdownRemainingSeconds(1_000)).toBe(9);
+    expect(getCountdownRemainingSeconds(9_000)).toBe(1);
+    expect(getCountdownRemainingSeconds(10_000)).toBe(0);
+  });
+
   it("supports one-second cues and beeps on exact interval marks", () => {
     expect(getBeepIndex(999, 1)).toBe(0);
     expect(getBeepIndex(1_000, 1)).toBe(1);

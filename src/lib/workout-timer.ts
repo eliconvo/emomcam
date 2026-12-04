@@ -1,6 +1,19 @@
 export const MIN_INTERVAL_SECONDS = 1;
 export const MAX_INTERVAL_SECONDS = 3_600;
+export const COUNTDOWN_DURATION_SECONDS = 10;
 export const SUGGESTED_INTERVALS_SECONDS = [15, 20, 30, 60] as const;
+
+export function getCountdownRemainingSeconds(
+  elapsedMilliseconds: number,
+  durationSeconds = COUNTDOWN_DURATION_SECONDS,
+): number {
+  if (!Number.isFinite(elapsedMilliseconds) || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return 0;
+  }
+
+  const elapsedSeconds = Math.floor(Math.max(0, elapsedMilliseconds) / 1_000);
+  return Math.max(0, Math.ceil(durationSeconds) - elapsedSeconds);
+}
 
 export function getBeepIndex(elapsedMilliseconds: number, intervalSeconds: number): number {
   if (!Number.isFinite(elapsedMilliseconds) || !Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {

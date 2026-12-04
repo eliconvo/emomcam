@@ -492,6 +492,29 @@
   color: var(--color-primary);
 }
 
+.camera-zoom-controls {
+  position: absolute;
+  z-index: 3;
+  inset: 56px 12px auto auto;
+  display: flex;
+  gap: 5px;
+}
+
+.camera-zoom-controls button {
+  min-width: 46px;
+  height: 32px;
+  gap: 4px;
+  padding-inline: 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.camera-zoom-controls svg {
+  width: 14px;
+  height: 14px;
+}
+
 .preview-overlay-time,
 .preview-live-status {
   position: absolute;
@@ -666,6 +689,17 @@
 .interval-controls {
   padding: 18px 0 19px;
   border-top: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.countdown-row {
+  display: flex;
+  min-height: 61px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--color-border);
 }
 

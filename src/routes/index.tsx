@@ -18,12 +18,15 @@ import {
   RotateCcw,
   Square,
   Volume2,
+  ZoomOut,
 } from "lucide-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
+  COUNTDOWN_DURATION_SECONDS,
   formatElapsedTime,
+  getCountdownRemainingSeconds,
   getBeepIndex,
   getMillisecondsUntilNextBeep,
   MAX_INTERVAL_SECONDS,
@@ -31,14 +34,15 @@ import {
   SUGGESTED_INTERVALS_SECONDS,
 } from "@/lib/workout-timer";
 
-type SessionPhase = "ready" | "recording" | "paused" | "finishing" | "complete";
+type SessionPhase = "ready" | "countdown" | "recording" | "paused" | "finishing" | "complete";
 
-type CueSound = "foghorn" | "buzzer" | "school-bell";
+type CueSound = "foghorn" | "buzzer" | "school-bell" | "airhorn";
 
 const CUE_SOUNDS: { value: CueSound; label: string }[] = [
   { value: "foghorn", label: "Foghorn" },
   { value: "buzzer", label: "Buzzer" },
   { value: "school-bell", label: "School bell" },
+  { value: "airhorn", label: "Airhorn" },
 ];
 const CAPTURE_WIDTH = 1080;
 const CAPTURE_HEIGHT = 1920;
@@ -74,6 +78,9 @@ function WorkoutRecorder() {
   const [intervalSeconds, setIntervalSeconds] = useState(60);
   const [intervalDraft, setIntervalDraft] = useState("60");
   const [beepsEnabled, setBeepsEnabled] = useState(true);
+  const [countdownEnabled, setCountdownEnabled] = useState(false);
+  const [countdownRemaining, setCountdownRemaining] = useState(COUNTDOWN_DURATION_SECONDS);
+  const [zoomLevel, setZoomLevel] = useState<0.5 | 1>(1);
   const [cueSound, setCueSound] = useState<CueSound>("school-bell");
   const [cueVolume, setCueVolume] = useState(0.75);
   const [elapsedMilliseconds, setElapsedMilliseconds] = useState(0);
@@ -95,24 +102,29 @@ function WorkoutRecorder() {
   const sessionStartedAtRef = useRef<number | null>(null);
   const elapsedBeforeStartRef = useRef(0);
   const lastBeepIndexRef = useRef(0);
+  const countdownStartedAtRef = useRef<number | null>(null);
+  const countdownRemainingRef = useRef(COUNTDOWN_DURATION_SECONDS);
   const timerSnapshotRef = useRef({
     elapsedMilliseconds: 0,
     intervalSeconds: 60,
     phase: "ready" as SessionPhase,
+    countdownRemaining: COUNTDOWN_DURATION_SECONDS,
   });
 
-  timerSnapshotRef.current = { elapsedMilliseconds, intervalSeconds, phase };
+  timerSnapshotRef.current = { elapsedMilliseconds, intervalSeconds, phase, countdownRemaining };
 
-  const sessionLocked = phase === "recording" || phase === "paused" || phase === "finishing";
+  const sessionLocked = phase === "countdown" || phase === "recording" || phase === "paused" || phase === "finishing";
   const nextBeepIn = getMillisecondsUntilNextBeep(elapsedMilliseconds, intervalSeconds);
   const cameraStatus = cameraStream
     ? phase === "recording"
       ? "RECORDING"
-      : phase === "paused"
-        ? "PAUSED"
-        : phase === "complete"
-          ? "CLIP READY"
-          : "CAMERA READY"
+      : phase === "countdown"
+        ? "COUNTDOWN"
+        : phase === "paused"
+          ? "PAUSED"
+          : phase === "complete"
+            ? "CLIP READY"
+            : "CAMERA READY"
     : "CAMERA OFF";
 
   const releaseRecordingUrl = useCallback(() => {
@@ -207,7 +219,7 @@ function WorkoutRecorder() {
       context.fillRect(0, 0, width, height);
 
       if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
-        const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
+        const scale = Math.max(width / video.videoWidth, height / video.videoHeight) * zoomLevel;
         const drawnWidth = video.videoWidth * scale;
         const drawnHeight = video.videoHeight * scale;
         context.drawImage(
@@ -229,14 +241,26 @@ function WorkoutRecorder() {
         context.font = "600 25px sans-serif";
         context.textAlign = "left";
         context.fillText(
-          snapshot.phase === "paused" ? "SESSION PAUSED" : "ROUND TIME",
+          snapshot.phase === "countdown"
+            ? "STARTS IN"
+            : snapshot.phase === "paused"
+              ? "SESSION PAUSED"
+              : "ROUND TIME",
           78,
           overlayTop + 51,
         );
 
         context.fillStyle = cameraForeground;
         context.font = "700 78px ui-monospace, monospace";
-        context.fillText(formatElapsedTime(snapshot.elapsedMilliseconds), 76, overlayTop + 136);
+        context.fillText(
+          formatElapsedTime(
+            snapshot.phase === "countdown"
+              ? snapshot.countdownRemaining * 1_000
+              : snapshot.elapsedMilliseconds,
+          ),
+          76,
+          overlayTop + 136,
+        );
 
         context.font = "600 23px sans-serif";
         context.fillText("emomcam", 78, overlayTop + 178);
@@ -254,7 +278,35 @@ function WorkoutRecorder() {
 
     drawFrame();
     return () => window.cancelAnimationFrame(frameId);
-  }, [cameraStream]);
+  }, [cameraStream, zoomLevel]);
+
+  useEffect(() => {
+    if (phase !== "countdown") return;
+
+    const countdownStartedAt = countdownStartedAtRef.current;
+    if (countdownStartedAt === null) return;
+
+    playCountdownBeep();
+    const timerId = window.setInterval(() => {
+      const elapsedMilliseconds = performance.now() - countdownStartedAt;
+      const remainingSeconds = getCountdownRemainingSeconds(elapsedMilliseconds);
+      if (remainingSeconds < countdownRemainingRef.current) {
+        countdownRemainingRef.current = remainingSeconds;
+        setCountdownRemaining(remainingSeconds);
+        if (remainingSeconds > 0) playCountdownBeep();
+      }
+
+      if (remainingSeconds === 0) {
+        window.clearInterval(timerId);
+        sessionStartedAtRef.current = countdownStartedAt + COUNTDOWN_DURATION_SECONDS * 1_000;
+        elapsedBeforeStartRef.current = 0;
+        lastBeepIndexRef.current = 0;
+        setPhase("recording");
+      }
+    }, 50);
+
+    return () => window.clearInterval(timerId);
+  }, [phase, cueVolume]);
 
   useEffect(() => {
     if (phase !== "recording" || sessionStartedAtRef.current === null) return;
