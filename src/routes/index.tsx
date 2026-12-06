@@ -31,6 +31,7 @@ import {
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { computePortraitZoomDrawRect, drawRecordingOverlay } from "@/lib/video-renderer";
 import {
   COUNTDOWN_DURATION_SECONDS,
   formatElapsedTime,
@@ -117,6 +118,11 @@ export function WorkoutRecorder() {
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const cameraFacingRef = useRef(cameraFacing);
   const zoomLevelRef = useRef<ZoomLevel>(zoomLevel);
+  const appliedHardwareZoomRef = useRef(1);
+  const hasHardwareWideZoomRef = useRef(false);
+  const primaryBackDeviceIdRef = useRef<string | null>(null);
+  const ultraWideBackDeviceIdRef = useRef<string | null>(null);
+  const usingUltraWideDeviceRef = useRef(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const captureVideoTrackRef = useRef<MediaStreamTrack | null>(null);
   const recordingChunksRef = useRef<Blob[]>([]);
@@ -492,7 +498,7 @@ export function WorkoutRecorder() {
   }, []);
 
   const openCamera = useCallback(
-    async (facing: "environment" | "user" = cameraFacing) => {
+    async (facing: "environment" | "user" = cameraFacing, explicitDeviceId?: string) => {
       if (!navigator.mediaDevices?.getUserMedia) {
         setCameraError(
           "Camera access needs a secure browser connection. Open this page over HTTPS and try again.",
@@ -503,15 +509,23 @@ export function WorkoutRecorder() {
       setCameraError(null);
       setCameraReady(false);
 
+      const videoConstraints: MediaTrackConstraints = explicitDeviceId
+        ? {
+            deviceId: { exact: explicitDeviceId },
+            width: { ideal: 1080 },
+            height: { ideal: 1920 },
+          }
+        : {
+            facingMode: { ideal: facing },
+            width: { ideal: 1080 },
+            height: { ideal: 1920 },
+          };
+
       try {
         let nextStream: MediaStream;
         try {
           nextStream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: { ideal: facing },
-              width: { ideal: 1080 },
-              height: { ideal: 1920 },
-            },
+            video: videoConstraints,
             audio: {
               echoCancellation: true,
               noiseSuppression: true,
@@ -522,7 +536,9 @@ export function WorkoutRecorder() {
           const name = constraintError instanceof Error ? constraintError.name : "";
           if (name === "OverconstrainedError" || name === "TypeError") {
             nextStream = await navigator.mediaDevices.getUserMedia({
-              video: { facingMode: { ideal: facing } },
+              video: explicitDeviceId
+                ? { deviceId: { exact: explicitDeviceId } }
+                : { facingMode: { ideal: facing } },
               audio: true,
             });
           } else {
@@ -530,7 +546,29 @@ export function WorkoutRecorder() {
           }
         }
 
+        if (facing !== "environment") {
+          primaryBackDeviceIdRef.current = null;
+          ultraWideBackDeviceIdRef.current = null;
+          usingUltraWideDeviceRef.current = false;
+        } else {
+          usingUltraWideDeviceRef.current = Boolean(
+            explicitDeviceId && explicitDeviceId === ultraWideBackDeviceIdRef.current,
+          );
+        }
+
+        const nextTrack = nextStream.getVideoTracks()[0];
+        const nextCaps =
+          typeof nextTrack?.getCapabilities === "function"
+            ? (nextTrack.getCapabilities() as MediaTrackCapabilities & {
+                zoom?: { min?: number };
+              })
+            : null;
+        const minZoomCap = nextCaps?.zoom?.min;
+
         const previousStream = cameraStreamRef.current;
+        appliedHardwareZoomRef.current = 1;
+        hasHardwareWideZoomRef.current =
+          usingUltraWideDeviceRef.current || (typeof minZoomCap === "number" && minZoomCap < 0.99);
         cameraStreamRef.current = nextStream;
         setCameraStream(nextStream);
         setCameraFacing(facing);
@@ -583,6 +621,120 @@ export function WorkoutRecorder() {
   }, [cameraStream]);
 
   useEffect(() => {
+    const videoTrack = cameraStream?.getVideoTracks()[0];
+    if (!videoTrack) {
+      appliedHardwareZoomRef.current = 1;
+      hasHardwareWideZoomRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
+
+    const syncZoom = async () => {
+      const capabilities =
+        typeof videoTrack.getCapabilities === "function"
+          ? (videoTrack.getCapabilities() as MediaTrackCapabilities & {
+              zoom?: { min?: number; max?: number };
+            })
+          : null;
+      const minZoom = capabilities?.zoom?.min;
+      const maxZoom = capabilities?.zoom?.max;
+
+      let supportsOpticalWide =
+        usingUltraWideDeviceRef.current || (typeof minZoom === "number" && minZoom < 0.99);
+
+      if (
+        typeof minZoom === "number" &&
+        typeof maxZoom === "number" &&
+        typeof videoTrack.applyConstraints === "function"
+      ) {
+        const targetHwZoom = usingUltraWideDeviceRef.current
+          ? Math.min(maxZoom, Math.max(minZoom, 1))
+          : Math.min(maxZoom, Math.max(minZoom, zoomLevel));
+
+        try {
+          await videoTrack.applyConstraints({
+            advanced: [{ zoom: targetHwZoom } as MediaTrackConstraintSet],
+          });
+        } catch {
+          try {
+            await videoTrack.applyConstraints({
+              zoom: targetHwZoom,
+            } as MediaTrackConstraints);
+          } catch {
+            // Browser rejected zoom constraint; rely on digital portrait framing.
+          }
+        }
+
+        if (cancelled) return;
+
+        const settings =
+          typeof videoTrack.getSettings === "function"
+            ? (videoTrack.getSettings() as MediaTrackSettings & { zoom?: number })
+            : null;
+        const reportedZoom =
+          typeof settings?.zoom === "number" && settings.zoom > 0 ? settings.zoom : targetHwZoom;
+        appliedHardwareZoomRef.current = reportedZoom;
+        const failedWideZoom =
+          zoomLevel < 1 && typeof settings?.zoom === "number" && settings.zoom >= 0.99;
+        supportsOpticalWide =
+          usingUltraWideDeviceRef.current || (minZoom < 0.99 && !failedWideZoom);
+      } else {
+        appliedHardwareZoomRef.current = 1;
+      }
+
+      hasHardwareWideZoomRef.current = supportsOpticalWide;
+
+      if (
+        cameraFacing === "environment" &&
+        phase === "ready" &&
+        typeof navigator.mediaDevices?.enumerateDevices === "function"
+      ) {
+        if (zoomLevel < 1 && !supportsOpticalWide && !usingUltraWideDeviceRef.current) {
+          const currentSettings =
+            typeof videoTrack.getSettings === "function" ? videoTrack.getSettings() : null;
+          const currentDeviceId = currentSettings?.deviceId ?? null;
+          if (!primaryBackDeviceIdRef.current && currentDeviceId) {
+            primaryBackDeviceIdRef.current = currentDeviceId;
+          }
+
+          let ultraWideId = ultraWideBackDeviceIdRef.current;
+          if (!ultraWideId) {
+            const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+            const ultraWideDevice = devices.find(
+              (device) =>
+                device.kind === "videoinput" &&
+                device.deviceId !== currentDeviceId &&
+                /ultra[\s-]?wide|0\.5x/i.test(device.label) &&
+                !/front|user|selfie/i.test(device.label),
+            );
+            ultraWideId = ultraWideDevice?.deviceId ?? null;
+            if (ultraWideId) {
+              ultraWideBackDeviceIdRef.current = ultraWideId;
+            }
+          }
+
+          if (!cancelled && ultraWideId && ultraWideId !== currentDeviceId) {
+            await openCamera("environment", ultraWideId);
+          }
+        } else if (
+          zoomLevel >= 1 &&
+          usingUltraWideDeviceRef.current &&
+          primaryBackDeviceIdRef.current
+        ) {
+          await openCamera("environment", primaryBackDeviceIdRef.current);
+        }
+      }
+    };
+
+    void syncZoom();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cameraFacing, cameraStream, openCamera, phase, zoomLevel]);
+
+  useEffect(() => {
     const canvas = previewCanvasRef.current;
     const video = sourceVideoRef.current;
     const context = canvas?.getContext("2d", { alpha: false });
@@ -592,10 +744,11 @@ export function WorkoutRecorder() {
     canvas.height = CAPTURE_HEIGHT;
 
     const styles = window.getComputedStyle(document.documentElement);
-    const cameraFill = styles.getPropertyValue("--camera-fill").trim();
-    const cameraOverlay = styles.getPropertyValue("--camera-overlay").trim();
-    const cameraForeground = styles.getPropertyValue("--camera-foreground").trim();
-    const cameraAccent = styles.getPropertyValue("--camera-accent").trim();
+    const cameraFill = styles.getPropertyValue("--camera-fill").trim() || "#13161d";
+    const cameraOverlay =
+      styles.getPropertyValue("--camera-overlay").trim() || "rgba(19, 22, 29, 0.86)";
+    const cameraForeground = styles.getPropertyValue("--camera-foreground").trim() || "#f9faf6";
+    const cameraAccent = styles.getPropertyValue("--camera-accent").trim() || "#a5f046";
     let frameId = 0;
 
     const drawFrame = () => {
@@ -605,19 +758,15 @@ export function WorkoutRecorder() {
       context.fillRect(0, 0, width, height);
 
       if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
-        const coverScale = Math.max(width / video.videoWidth, height / video.videoHeight);
-        const containScale = Math.min(width / video.videoWidth, height / video.videoHeight);
-        const currentZoom = zoomLevelRef.current;
-        const scale =
-          currentZoom === 0.5
-            ? containScale < coverScale * 0.98
-              ? containScale
-              : coverScale * 0.5
-            : coverScale * currentZoom;
-        const drawnWidth = video.videoWidth * scale;
-        const drawnHeight = video.videoHeight * scale;
-        const drawX = (width - drawnWidth) / 2;
-        const drawY = (height - drawnHeight) / 2;
+        const { drawX, drawY, drawnWidth, drawnHeight } = computePortraitZoomDrawRect(
+          width,
+          height,
+          video.videoWidth,
+          video.videoHeight,
+          zoomLevelRef.current,
+          appliedHardwareZoomRef.current,
+          hasHardwareWideZoomRef.current,
+        );
 
         if (cameraFacingRef.current === "user") {
           context.save();
@@ -631,49 +780,39 @@ export function WorkoutRecorder() {
       }
 
       const snapshot = timerSnapshotRef.current;
-      if (snapshot.phase !== "ready") {
-        const overlayTop = height - 200;
-        context.fillStyle = cameraOverlay;
-        context.fillRect(44, overlayTop, width - 88, 160);
+      const liveElapsedMilliseconds =
+        snapshot.phase === "recording" && sessionStartedAtRef.current !== null
+          ? Math.max(
+              snapshot.elapsedMilliseconds,
+              elapsedBeforeStartRef.current +
+                Math.max(0, performance.now() - sessionStartedAtRef.current),
+            )
+          : snapshot.elapsedMilliseconds;
+      const liveCountdownRemaining =
+        snapshot.phase === "countdown" && countdownStartedAtRef.current !== null
+          ? getCountdownRemainingSeconds(
+              Math.max(0, performance.now() - countdownStartedAtRef.current),
+            )
+          : snapshot.countdownRemaining;
 
-        const isRoundsOverlay = snapshot.timerDisplayMode === "rounds";
-        const overlayRound = getRoundNumber(snapshot.elapsedMilliseconds, snapshot.intervalSeconds);
-        const overlayLabel =
-          snapshot.phase === "countdown"
-            ? "STARTS IN"
-            : snapshot.phase === "paused"
-              ? isRoundsOverlay
-                ? `ROUND ${overlayRound} · PAUSED`
-                : "PAUSED"
-              : isRoundsOverlay
-                ? `ROUND ${overlayRound}`
-                : "TOTAL TIME";
-        const overlayClockMs =
-          snapshot.phase === "countdown"
-            ? snapshot.countdownRemaining * 1_000
-            : isRoundsOverlay
-              ? getRoundRemainingMilliseconds(
-                  snapshot.elapsedMilliseconds,
-                  snapshot.intervalSeconds,
-                )
-              : snapshot.elapsedMilliseconds;
-
-        context.fillStyle = cameraAccent;
-        context.font = "600 25px sans-serif";
-        context.textAlign = "left";
-        context.fillText(overlayLabel, 78, overlayTop + 46);
-
-        context.fillStyle = cameraForeground;
-        context.font = "700 78px ui-monospace, monospace";
-        context.fillText(formatElapsedTime(overlayClockMs), 76, overlayTop + 132);
-
-        if (snapshot.phase === "recording" || snapshot.phase === "countdown") {
-          context.fillStyle = cameraAccent;
-          context.beginPath();
-          context.arc(width - 91, 77, 12, 0, Math.PI * 2);
-          context.fill();
-        }
-      }
+      drawRecordingOverlay(
+        context,
+        width,
+        height,
+        {
+          phase: snapshot.phase,
+          elapsedMilliseconds: liveElapsedMilliseconds,
+          intervalSeconds: snapshot.intervalSeconds,
+          countdownRemaining: liveCountdownRemaining,
+          timerDisplayMode: snapshot.timerDisplayMode,
+          beepsEnabled: beepsEnabledRef.current,
+        },
+        {
+          overlayFill: cameraOverlay,
+          foreground: cameraForeground,
+          accent: cameraAccent,
+        },
+      );
 
       frameId = window.requestAnimationFrame(drawFrame);
     };
@@ -1280,7 +1419,7 @@ export function WorkoutRecorder() {
   }
 
   return (
-    <main className="camera-stage">
+    <main className={`camera-stage${isPlayingClip ? " camera-stage-complete" : ""}`}>
       {isPlayingClip ? (
         <video
           className="camera-stage-video"

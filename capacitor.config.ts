@@ -3,7 +3,7 @@ import type { CapacitorConfig } from "@capacitor/cli";
 const config: CapacitorConfig = {
   appId: "com.emomcam.app",
   appName: "emomcam",
-  webDir: "dist-android",
+  webDir: "dist",
   backgroundColor: "#141820",
   android: {
     allowMixedContent: false,
