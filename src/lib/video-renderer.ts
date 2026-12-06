@@ -33,11 +33,10 @@ export interface RecordingOverlayPalette {
 
 /**
  * Computes a cover-fill rectangle for a 9:16 portrait canvas so every zoom
- * mode (0.5x, 1x, 3x) fills the portrait frame without black letterboxing.
- * When optical ultra-wide hardware zoom (< 1x or ultra-wide lens) is active,
- * 0.5x and 1x both draw at 1.0x of their respective optical feeds; otherwise,
- * 0.5x uses the full 1.0x sensor frame while 1x crops to 1.6x so 0.5x visibly
- * zooms out in 9:16 portrait.
+ * mode (0.5x, 1x, 3x) fills the portrait frame edge-to-edge without black bars.
+ * Both 0.5x and 1x draw at crisp 1.0x sensor scale (never upscaling 1x),
+ * while 3x applies optical hardware zoom first and only crops the remaining
+ * zoom factor from the active (preferably 4K UHD) stream.
  */
 export function computePortraitZoomDrawRect(
   canvasWidth: number,
@@ -46,19 +45,10 @@ export function computePortraitZoomDrawRect(
   videoHeight: number,
   desiredZoom: number,
   appliedHardwareZoom = 1,
-  hasHardwareWideZoom = appliedHardwareZoom < 0.99,
 ): VideoDrawRect {
   const coverScale = Math.max(canvasWidth / videoWidth, canvasHeight / videoHeight);
   const safeHardwareZoom = appliedHardwareZoom > 0 ? appliedHardwareZoom : 1;
-
-  let digitalScale: number;
-  if (desiredZoom < 1) {
-    digitalScale = 1;
-  } else if (desiredZoom === 1) {
-    digitalScale = hasHardwareWideZoom ? 1 : 1.6;
-  } else {
-    digitalScale = Math.max(1, desiredZoom / safeHardwareZoom);
-  }
+  const digitalScale = desiredZoom <= 1 ? 1 : Math.max(1, desiredZoom / safeHardwareZoom);
 
   const scale = coverScale * digitalScale;
   const drawnWidth = videoWidth * scale;

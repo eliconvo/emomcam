@@ -24,13 +24,29 @@ import {
   Plus,
   Repeat,
   RotateCcw,
+  SlidersHorizontal,
   Square,
   Timer,
   Volume2,
+  X,
 } from "lucide-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import {
+  type CameraStreamCapabilities,
+  clearLensPresetMap,
+  type DetectedCameraLens,
+  filterRearCameraLenses,
+  formatCapabilitySummary,
+  type LensPresetMap,
+  loadLensPresetMap,
+  readTrackCapabilities,
+  resolveRearLensForZoom,
+  saveLensPresetMap,
+  upgradeTrackToMaxPortraitResolution,
+  type ZoomPresetKey,
+} from "@/lib/camera-lenses";
 import { computePortraitZoomDrawRect, drawRecordingOverlay } from "@/lib/video-renderer";
 import {
   COUNTDOWN_DURATION_SECONDS,
@@ -112,6 +128,17 @@ export function WorkoutRecorder() {
   const [recordingError, setRecordingError] = useState<string | null>(null);
   const [isSavingToAndroid, setIsSavingToAndroid] = useState(false);
   const [savedToAndroid, setSavedToAndroid] = useState(false);
+  const [rearLenses, setRearLenses] = useState<DetectedCameraLens[]>([]);
+  const [activeCameraDeviceId, setActiveCameraDeviceId] = useState<string | null>(null);
+  const [lensPresetMap, setLensPresetMap] = useState<LensPresetMap>(() => loadLensPresetMap());
+  const [lensPickerOpen, setLensPickerOpen] = useState(false);
+  const [cameraCapabilities, setCameraCapabilities] = useState<CameraStreamCapabilities>({
+    width: 0,
+    height: 0,
+    minZoom: null,
+    maxZoom: null,
+    currentZoom: null,
+  });
 
   const sourceVideoRef = useRef<HTMLVideoElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -119,10 +146,6 @@ export function WorkoutRecorder() {
   const cameraFacingRef = useRef(cameraFacing);
   const zoomLevelRef = useRef<ZoomLevel>(zoomLevel);
   const appliedHardwareZoomRef = useRef(1);
-  const hasHardwareWideZoomRef = useRef(false);
-  const primaryBackDeviceIdRef = useRef<string | null>(null);
-  const ultraWideBackDeviceIdRef = useRef<string | null>(null);
-  const usingUltraWideDeviceRef = useRef(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const captureVideoTrackRef = useRef<MediaStreamTrack | null>(null);
   const recordingChunksRef = useRef<Blob[]>([]);
@@ -497,6 +520,55 @@ export function WorkoutRecorder() {
     }
   }, []);
 
+  const refreshRearLenses = useCallback(async () => {
+    if (typeof navigator.mediaDevices?.enumerateDevices !== "function") {
+      return [] as DetectedCameraLens[];
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      let detected = filterRearCameraLenses(devices);
+
+      const nativeSpecsJson = (
+        window as Window & {
+          EmomcamCamera?: { getRearCameraSpecs?: () => string };
+        }
+      ).EmomcamCamera?.getRearCameraSpecs?.();
+
+      if (nativeSpecsJson) {
+        try {
+          const specs = JSON.parse(nativeSpecsJson) as Array<{
+            cameraId?: string;
+            isUltraWide?: boolean;
+            isTelephoto?: boolean;
+          }>;
+          detected = detected.map((lens) => {
+            const match = lens.rawLabel.match(/camera2\s*(\d+)/i);
+            const camId = match?.[1];
+            const spec = camId ? specs.find((item) => item.cameraId === camId) : undefined;
+            if (!spec) return lens;
+            return {
+              ...lens,
+              isLikelyUltraWide: lens.isLikelyUltraWide || Boolean(spec.isUltraWide),
+              isLikelyTelephoto: lens.isLikelyTelephoto || Boolean(spec.isTelephoto),
+              label: spec.isUltraWide
+                ? `${lens.label.split("·")[0]?.trim()} · Ultra-Wide`
+                : spec.isTelephoto
+                  ? `${lens.label.split("·")[0]?.trim()} · Telephoto`
+                  : lens.label,
+            };
+          });
+        } catch {
+          // Ignore malformed native spec payload.
+        }
+      }
+
+      setRearLenses(detected);
+      return detected;
+    } catch {
+      return [] as DetectedCameraLens[];
+    }
+  }, []);
+
   const openCamera = useCallback(
     async (facing: "environment" | "user" = cameraFacing, explicitDeviceId?: string) => {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -512,13 +584,13 @@ export function WorkoutRecorder() {
       const videoConstraints: MediaTrackConstraints = explicitDeviceId
         ? {
             deviceId: { exact: explicitDeviceId },
-            width: { ideal: 1080 },
-            height: { ideal: 1920 },
+            width: { ideal: 2160 },
+            height: { ideal: 3840 },
           }
         : {
             facingMode: { ideal: facing },
-            width: { ideal: 1080 },
-            height: { ideal: 1920 },
+            width: { ideal: 2160 },
+            height: { ideal: 3840 },
           };
 
       try {
@@ -546,33 +618,28 @@ export function WorkoutRecorder() {
           }
         }
 
-        if (facing !== "environment") {
-          primaryBackDeviceIdRef.current = null;
-          ultraWideBackDeviceIdRef.current = null;
-          usingUltraWideDeviceRef.current = false;
-        } else {
-          usingUltraWideDeviceRef.current = Boolean(
-            explicitDeviceId && explicitDeviceId === ultraWideBackDeviceIdRef.current,
-          );
-        }
-
         const nextTrack = nextStream.getVideoTracks()[0];
-        const nextCaps =
-          typeof nextTrack?.getCapabilities === "function"
-            ? (nextTrack.getCapabilities() as MediaTrackCapabilities & {
-                zoom?: { min?: number };
-              })
-            : null;
-        const minZoomCap = nextCaps?.zoom?.min;
+        if (nextTrack) {
+          await upgradeTrackToMaxPortraitResolution(nextTrack);
+        }
 
         const previousStream = cameraStreamRef.current;
         appliedHardwareZoomRef.current = 1;
-        hasHardwareWideZoomRef.current =
-          usingUltraWideDeviceRef.current || (typeof minZoomCap === "number" && minZoomCap < 0.99);
         cameraStreamRef.current = nextStream;
         setCameraStream(nextStream);
         setCameraFacing(facing);
+
+        const settingsDeviceId =
+          typeof nextTrack?.getSettings === "function"
+            ? (nextTrack.getSettings().deviceId ?? null)
+            : null;
+        setActiveCameraDeviceId(explicitDeviceId ?? settingsDeviceId);
+        setCameraCapabilities(readTrackCapabilities(nextTrack));
         previousStream?.getTracks().forEach((track) => track.stop());
+
+        if (facing === "environment") {
+          void refreshRearLenses();
+        }
         return true;
       } catch (error) {
         const errorName = error instanceof Error ? error.name : "";
@@ -592,7 +659,7 @@ export function WorkoutRecorder() {
         return false;
       }
     },
-    [cameraFacing],
+    [cameraFacing, refreshRearLenses],
   );
 
   const closeCamera = useCallback(() => {
@@ -604,6 +671,7 @@ export function WorkoutRecorder() {
     setCameraReady(false);
     setCameraError(null);
     setRecordingError(null);
+    setLensPickerOpen(false);
     setElapsedMilliseconds(0);
     elapsedBeforeStartRef.current = 0;
     lastBeepIndexRef.current = 0;
@@ -624,7 +692,6 @@ export function WorkoutRecorder() {
     const videoTrack = cameraStream?.getVideoTracks()[0];
     if (!videoTrack) {
       appliedHardwareZoomRef.current = 1;
-      hasHardwareWideZoomRef.current = false;
       return;
     }
 
@@ -640,15 +707,17 @@ export function WorkoutRecorder() {
       const minZoom = capabilities?.zoom?.min;
       const maxZoom = capabilities?.zoom?.max;
 
-      let supportsOpticalWide =
-        usingUltraWideDeviceRef.current || (typeof minZoom === "number" && minZoom < 0.99);
+      const usingCustomPresetLens =
+        Boolean(activeCameraDeviceId) &&
+        (activeCameraDeviceId === lensPresetMap["0.5"] ||
+          activeCameraDeviceId === lensPresetMap["3"]);
 
       if (
         typeof minZoom === "number" &&
         typeof maxZoom === "number" &&
         typeof videoTrack.applyConstraints === "function"
       ) {
-        const targetHwZoom = usingUltraWideDeviceRef.current
+        const targetHwZoom = usingCustomPresetLens
           ? Math.min(maxZoom, Math.max(minZoom, 1))
           : Math.min(maxZoom, Math.max(minZoom, zoomLevel));
 
@@ -662,7 +731,7 @@ export function WorkoutRecorder() {
               zoom: targetHwZoom,
             } as MediaTrackConstraints);
           } catch {
-            // Browser rejected zoom constraint; rely on digital portrait framing.
+            // Browser rejected zoom constraint; rely on UHD crop for 3x.
           }
         }
 
@@ -675,56 +744,11 @@ export function WorkoutRecorder() {
         const reportedZoom =
           typeof settings?.zoom === "number" && settings.zoom > 0 ? settings.zoom : targetHwZoom;
         appliedHardwareZoomRef.current = reportedZoom;
-        const failedWideZoom =
-          zoomLevel < 1 && typeof settings?.zoom === "number" && settings.zoom >= 0.99;
-        supportsOpticalWide =
-          usingUltraWideDeviceRef.current || (minZoom < 0.99 && !failedWideZoom);
       } else {
         appliedHardwareZoomRef.current = 1;
       }
 
-      hasHardwareWideZoomRef.current = supportsOpticalWide;
-
-      if (
-        cameraFacing === "environment" &&
-        phase === "ready" &&
-        typeof navigator.mediaDevices?.enumerateDevices === "function"
-      ) {
-        if (zoomLevel < 1 && !supportsOpticalWide && !usingUltraWideDeviceRef.current) {
-          const currentSettings =
-            typeof videoTrack.getSettings === "function" ? videoTrack.getSettings() : null;
-          const currentDeviceId = currentSettings?.deviceId ?? null;
-          if (!primaryBackDeviceIdRef.current && currentDeviceId) {
-            primaryBackDeviceIdRef.current = currentDeviceId;
-          }
-
-          let ultraWideId = ultraWideBackDeviceIdRef.current;
-          if (!ultraWideId) {
-            const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
-            const ultraWideDevice = devices.find(
-              (device) =>
-                device.kind === "videoinput" &&
-                device.deviceId !== currentDeviceId &&
-                /ultra[\s-]?wide|0\.5x/i.test(device.label) &&
-                !/front|user|selfie/i.test(device.label),
-            );
-            ultraWideId = ultraWideDevice?.deviceId ?? null;
-            if (ultraWideId) {
-              ultraWideBackDeviceIdRef.current = ultraWideId;
-            }
-          }
-
-          if (!cancelled && ultraWideId && ultraWideId !== currentDeviceId) {
-            await openCamera("environment", ultraWideId);
-          }
-        } else if (
-          zoomLevel >= 1 &&
-          usingUltraWideDeviceRef.current &&
-          primaryBackDeviceIdRef.current
-        ) {
-          await openCamera("environment", primaryBackDeviceIdRef.current);
-        }
-      }
+      setCameraCapabilities(readTrackCapabilities(videoTrack));
     };
 
     void syncZoom();
@@ -732,7 +756,7 @@ export function WorkoutRecorder() {
     return () => {
       cancelled = true;
     };
-  }, [cameraFacing, cameraStream, openCamera, phase, zoomLevel]);
+  }, [activeCameraDeviceId, cameraStream, lensPresetMap, zoomLevel]);
 
   useEffect(() => {
     const canvas = previewCanvasRef.current;
@@ -765,7 +789,6 @@ export function WorkoutRecorder() {
           video.videoHeight,
           zoomLevelRef.current,
           appliedHardwareZoomRef.current,
-          hasHardwareWideZoomRef.current,
         );
 
         if (cameraFacingRef.current === "user") {
@@ -920,6 +943,7 @@ export function WorkoutRecorder() {
 
   const handleStart = async () => {
     setRecordingError(null);
+    setLensPickerOpen(false);
 
     if (!cameraStream) {
       await handleEnableCamera();
@@ -1125,9 +1149,68 @@ export function WorkoutRecorder() {
 
   const handleFlipCamera = async () => {
     if (sessionLocked || phase === "complete") return;
+    const nextFacing = cameraFacing === "environment" ? "user" : "environment";
+    if (nextFacing === "user") {
+      setLensPickerOpen(false);
+    }
     setIsStarting(true);
-    await openCamera(cameraFacing === "environment" ? "user" : "environment");
+    await openCamera(nextFacing);
     setIsStarting(false);
+  };
+
+  const handleSelectZoom = async (nextZoom: ZoomLevel) => {
+    setZoomLevel(nextZoom);
+    if (sessionLocked || phase === "complete" || cameraFacing !== "environment") {
+      return;
+    }
+
+    const targetLensId = resolveRearLensForZoom(
+      rearLenses,
+      activeCameraDeviceId,
+      lensPresetMap,
+      nextZoom,
+    );
+    if (targetLensId && targetLensId !== activeCameraDeviceId) {
+      setIsStarting(true);
+      await openCamera("environment", targetLensId);
+      setIsStarting(false);
+    }
+  };
+
+  const handleSelectRearLens = async (deviceId: string) => {
+    if (sessionLocked || phase === "complete") return;
+    setIsStarting(true);
+    await openCamera("environment", deviceId);
+    setIsStarting(false);
+  };
+
+  const handleBindLensPreset = async (preset: ZoomPresetKey, deviceId: string) => {
+    const nextMap: LensPresetMap = { ...lensPresetMap };
+    if (nextMap[preset] === deviceId) {
+      delete nextMap[preset];
+    } else {
+      nextMap[preset] = deviceId;
+    }
+    setLensPresetMap(nextMap);
+    saveLensPresetMap(nextMap);
+
+    const presetZoom = Number(preset) as ZoomLevel;
+    if (
+      nextMap[preset] === deviceId &&
+      !sessionLocked &&
+      cameraFacing === "environment" &&
+      zoomLevel === presetZoom &&
+      activeCameraDeviceId !== deviceId
+    ) {
+      setIsStarting(true);
+      await openCamera("environment", deviceId);
+      setIsStarting(false);
+    }
+  };
+
+  const handleResetLensMap = () => {
+    clearLensPresetMap();
+    setLensPresetMap({});
   };
 
   const setInterval = (value: number) => {
@@ -1144,6 +1227,15 @@ export function WorkoutRecorder() {
   };
 
   const isPlayingClip = phase === "complete" && recordingUrl !== null;
+  const hasOpticalWide =
+    (cameraCapabilities.minZoom !== null && cameraCapabilities.minZoom <= 0.7) ||
+    rearLenses.some((lens) => lens.isLikelyUltraWide);
+  const showWideLensPrompt =
+    phase === "ready" &&
+    cameraFacing === "environment" &&
+    zoomLevel === 0.5 &&
+    !hasOpticalWide &&
+    !lensPresetMap["0.5"];
   const isRoundsMode = timerDisplayMode === "rounds";
   const currentRound = getRoundNumber(elapsedMilliseconds, intervalSeconds);
   const roundRemainingMs = getRoundRemainingMilliseconds(elapsedMilliseconds, intervalSeconds);
@@ -1488,6 +1580,25 @@ export function WorkoutRecorder() {
 
         {!isPlayingClip && (
           <div className="camera-hud-actions">
+            {!sessionLocked && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="hud-chip-button"
+                onClick={() => {
+                  if (cameraFacing === "environment") {
+                    void refreshRearLenses();
+                  }
+                  setLensPickerOpen((open) => !open);
+                }}
+                aria-expanded={lensPickerOpen}
+                aria-label="Camera lenses"
+              >
+                <SlidersHorizontal size={16} aria-hidden="true" />
+                <span>Lenses</span>
+              </Button>
+            )}
             <Button
               type="button"
               variant="secondary"
@@ -1521,6 +1632,25 @@ export function WorkoutRecorder() {
           </section>
         )}
 
+        {!isPlayingClip && showWideLensPrompt && (
+          <div className="lens-hint-row">
+            {rearLenses.length > 1 ? (
+              <button
+                type="button"
+                className="lens-hint-button"
+                onClick={() => {
+                  void refreshRearLenses();
+                  setLensPickerOpen(true);
+                }}
+              >
+                Pick 0.5× lens
+              </button>
+            ) : (
+              <p className="lens-hint-text">Single rear lens active</p>
+            )}
+          </div>
+        )}
+
         {!isPlayingClip && (
           <div className="hud-zoom-group" role="group" aria-label="Camera zoom">
             {ZOOM_OPTIONS.map((option) => (
@@ -1528,7 +1658,7 @@ export function WorkoutRecorder() {
                 key={option.value}
                 type="button"
                 className={`hud-zoom-button ${zoomLevel === option.value ? "hud-zoom-button-active" : ""}`}
-                onClick={() => setZoomLevel(option.value)}
+                onClick={() => void handleSelectZoom(option.value)}
                 aria-pressed={zoomLevel === option.value}
                 aria-label={option.ariaLabel}
               >
@@ -1677,6 +1807,133 @@ export function WorkoutRecorder() {
           </div>
         )}
       </footer>
+
+      {lensPickerOpen && !sessionLocked && !isPlayingClip && (
+        <>
+          <button
+            type="button"
+            className="lens-sheet-backdrop"
+            aria-label="Close camera lenses"
+            onClick={() => setLensPickerOpen(false)}
+          />
+          <section
+            className="camera-lens-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Camera lenses"
+          >
+            <div className="lens-sheet-handle" aria-hidden="true" />
+            <div className="lens-sheet-header">
+              <div>
+                <h2 className="lens-sheet-title">Camera lenses</h2>
+                <p className="lens-sheet-meta">{formatCapabilitySummary(cameraCapabilities)}</p>
+              </div>
+              <div className="lens-sheet-header-actions">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="lens-sheet-icon-btn"
+                  aria-label="Refresh lenses"
+                  onClick={() => void refreshRearLenses()}
+                >
+                  <RotateCcw size={16} aria-hidden="true" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="lens-sheet-icon-btn"
+                  aria-label="Close lenses"
+                  onClick={() => setLensPickerOpen(false)}
+                >
+                  <X size={18} aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+
+            {cameraFacing === "user" ? (
+              <div className="lens-sheet-empty">
+                <p>Switch to the rear camera to preview and assign 0.5×, 1×, and 3× lenses.</p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="lens-sheet-switch-btn"
+                  onClick={() => void handleFlipCamera()}
+                  disabled={isStarting}
+                >
+                  Switch to rear camera
+                </Button>
+              </div>
+            ) : rearLenses.length === 0 ? (
+              <div className="lens-sheet-empty">
+                <p>No rear lenses listed yet. Tap refresh to scan available cameras.</p>
+              </div>
+            ) : (
+              <>
+                <p className="lens-sheet-caption">
+                  Tap a lens to preview it live, then bind it to 0.5×, 1×, or 3×.
+                </p>
+                <div className="lens-sheet-list">
+                  {rearLenses.map((lens) => {
+                    const isActive = activeCameraDeviceId === lens.deviceId;
+                    return (
+                      <div key={lens.deviceId} className="lens-sheet-row">
+                        <button
+                          type="button"
+                          className={`lens-row-select ${isActive ? "lens-row-select-active" : ""}`}
+                          aria-pressed={isActive}
+                          disabled={isStarting}
+                          onClick={() => void handleSelectRearLens(lens.deviceId)}
+                        >
+                          <span className="lens-row-name">{lens.label}</span>
+                          {isActive && <span className="lens-row-state">Active</span>}
+                        </button>
+                        <div
+                          className="lens-preset-buttons"
+                          role="group"
+                          aria-label={`Assign ${lens.label}`}
+                        >
+                          {(["0.5", "1", "3"] as const).map((preset) => {
+                            const isBound = lensPresetMap[preset] === lens.deviceId;
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                className={`lens-preset-button ${isBound ? "lens-preset-button-active" : ""}`}
+                                aria-pressed={isBound}
+                                aria-label={`Assign ${lens.label} to ${preset}×`}
+                                disabled={isStarting}
+                                onClick={() => void handleBindLensPreset(preset, lens.deviceId)}
+                              >
+                                {preset}×
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {Object.keys(lensPresetMap).length > 0 && (
+                  <div className="lens-sheet-footer">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="lens-sheet-reset-btn"
+                      onClick={handleResetLensMap}
+                    >
+                      Reset saved lenses
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        </>
+      )}
     </main>
   );
 }

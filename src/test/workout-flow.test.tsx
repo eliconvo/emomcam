@@ -441,4 +441,119 @@ describe("Workout setup and full-screen camera flow", () => {
     expect(promptMock).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: "Install app" })).not.toBeInTheDocument();
   });
+
+  it("opens the Web Lens Picker, previews rear lenses, and binds 0.5x to switch lenses automatically", async () => {
+    window.localStorage.clear();
+
+    const getUserMediaMock = vi
+      .fn()
+      .mockImplementation(async (constraints?: MediaStreamConstraints) => {
+        const videoConstraint = constraints?.video as MediaTrackConstraints | undefined;
+        const requestedDeviceId =
+          typeof videoConstraint?.deviceId === "object" && "exact" in videoConstraint.deviceId
+            ? String(videoConstraint.deviceId.exact)
+            : "rear-0";
+
+        const track = {
+          stop: stopTrack,
+          getSettings: () => ({ deviceId: requestedDeviceId, width: 2160, height: 3840, zoom: 1 }),
+          getCapabilities: () => ({
+            width: { min: 640, max: 2160 },
+            height: { min: 480, max: 3840 },
+            zoom: { min: 1, max: 5 },
+          }),
+          applyConstraints: vi.fn().mockResolvedValue(undefined),
+        };
+
+        return {
+          getTracks: () => [track],
+          getAudioTracks: () => [{ stop: stopTrack }],
+          getVideoTracks: () => [track],
+        };
+      });
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: getUserMediaMock,
+        enumerateDevices: vi.fn().mockResolvedValue([
+          {
+            deviceId: "rear-0",
+            groupId: "g1",
+            kind: "videoinput",
+            label: "camera2 0, facing back",
+          },
+          {
+            deviceId: "rear-2",
+            groupId: "g2",
+            kind: "videoinput",
+            label: "camera2 2, facing back",
+          },
+          {
+            deviceId: "front-1",
+            groupId: "g3",
+            kind: "videoinput",
+            label: "camera2 1, facing front",
+          },
+        ]),
+      },
+    });
+
+    const Component = Route.options.component as React.ComponentType;
+    render(<Component />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Enable camera/i }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Camera lenses" })).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Camera lenses" }));
+    });
+
+    expect(screen.getByRole("dialog", { name: "Camera lenses" })).toBeInTheDocument();
+    expect(screen.getByText("4K · 1×–5×")).toBeInTheDocument();
+    expect(screen.getByText("Lens 1 · Main")).toBeInTheDocument();
+    expect(screen.getByText("Lens 2 · Cam 2")).toBeInTheDocument();
+
+    // Bind Lens 2 · Cam 2 to 0.5x
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Assign Lens 2 · Cam 2 to 0.5×" }));
+    });
+
+    expect(screen.getByRole("button", { name: "Reset saved lenses" })).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Close lenses" }));
+    });
+
+    // Tapping 0.5x zoom switches camera stream to bound lens rear-2
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "0.5x wide framing" }));
+    });
+
+    expect(getUserMediaMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        video: expect.objectContaining({
+          deviceId: { exact: "rear-2" },
+        }),
+      }),
+    );
+
+    // Tapping 1x switches back to main rear-0 lens
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "1x normal framing" }));
+    });
+
+    expect(getUserMediaMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        video: expect.objectContaining({
+          deviceId: { exact: "rear-0" },
+        }),
+      }),
+    );
+  });
 });

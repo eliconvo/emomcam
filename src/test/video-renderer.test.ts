@@ -3,30 +3,32 @@ import { describe, expect, it, vi } from "vitest";
 import { computePortraitZoomDrawRect, drawRecordingOverlay } from "@/lib/video-renderer";
 
 describe("video portrait zoom and overlay renderer", () => {
-  it("zooms out visibly on 0.5x in full 9:16 portrait when no hardware ultra-wide lens is available", () => {
-    const zoomOutPortrait = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 0.5, 1, false);
-    const normalPortrait = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 1, 1, false);
-    expect(zoomOutPortrait).toEqual({
+  it("keeps 0.5x and 1x at crisp 1.0x cover fill in 9:16 portrait without upscaling 1x", () => {
+    const halfPortrait = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 0.5, 1);
+    const normalPortrait = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 1, 1);
+    expect(halfPortrait).toEqual({
       drawX: 0,
       drawY: 0,
       drawnWidth: 1080,
       drawnHeight: 1920,
     });
-    expect(normalPortrait.drawnWidth).toBeGreaterThan(zoomOutPortrait.drawnWidth);
-    expect(normalPortrait.drawnHeight).toBeGreaterThan(zoomOutPortrait.drawnHeight);
+    expect(normalPortrait).toEqual({
+      drawX: 0,
+      drawY: 0,
+      drawnWidth: 1080,
+      drawnHeight: 1920,
+    });
 
-    const zoomOutLandscape = computePortraitZoomDrawRect(1080, 1920, 1920, 1080, 0.5, 1, false);
-    const normalLandscape = computePortraitZoomDrawRect(1080, 1920, 1920, 1080, 1, 1, false);
-    expect(zoomOutLandscape.drawnHeight).toBe(1920);
-    expect(zoomOutLandscape.drawnWidth).toBeGreaterThanOrEqual(1080);
-    expect(zoomOutLandscape.drawY).toBe(0);
-    expect(zoomOutLandscape.drawX).toBeLessThan(0);
-    expect(normalLandscape.drawnHeight).toBeGreaterThan(zoomOutLandscape.drawnHeight);
+    const normalLandscape = computePortraitZoomDrawRect(1080, 1920, 1920, 1080, 1, 1);
+    expect(normalLandscape.drawnHeight).toBe(1920);
+    expect(normalLandscape.drawnWidth).toBeGreaterThan(1080);
+    expect(normalLandscape.drawY).toBe(0);
+    expect(normalLandscape.drawX).toBeLessThan(0);
   });
 
   it("keeps 0.5x and 1x at full 1.0x sensor fill when optical ultra-wide zoom is active", () => {
-    const opticalWide = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 0.5, 0.5, true);
-    const opticalNormal = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 1, 1, true);
+    const opticalWide = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 0.5, 0.5);
+    const opticalNormal = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 1, 1);
     expect(opticalWide).toEqual({
       drawX: 0,
       drawY: 0,
@@ -41,8 +43,8 @@ describe("video portrait zoom and overlay renderer", () => {
     });
   });
 
-  it("scales 3x zoom accurately with and without hardware zoom", () => {
-    const digitalOnly = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 3, 1, false);
+  it("scales 3x zoom accurately with optical zoom first and 4K digital remainder", () => {
+    const digitalOnly = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 3, 1);
     expect(digitalOnly).toEqual({
       drawX: -1080,
       drawY: -1920,
@@ -50,12 +52,20 @@ describe("video portrait zoom and overlay renderer", () => {
       drawnHeight: 5760,
     });
 
-    const hybridZoom = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 3, 2, false);
+    const hybridZoom = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 3, 2);
     expect(hybridZoom).toEqual({
       drawX: -270,
       drawY: -480,
       drawnWidth: 1620,
       drawnHeight: 2880,
+    });
+
+    const nativeOptical3x = computePortraitZoomDrawRect(1080, 1920, 1080, 1920, 3, 3);
+    expect(nativeOptical3x).toEqual({
+      drawX: 0,
+      drawY: 0,
+      drawnWidth: 1080,
+      drawnHeight: 1920,
     });
   });
 

@@ -761,6 +761,226 @@
   color: var(--color-primary-foreground);
 }
 
+.lens-hint-row {
+  display: flex;
+  justify-content: center;
+  margin-inline: auto;
+}
+
+.lens-hint-button {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid oklch(1 0 0 / 16%);
+  border-radius: 8px;
+  background: var(--camera-overlay);
+  color: var(--color-primary);
+  backdrop-filter: blur(10px);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lens-hint-text {
+  margin: 0;
+  color: var(--color-muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  text-shadow: 0 1px 4px oklch(0 0 0 / 80%);
+}
+
+.lens-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  border: 0;
+  padding: 0;
+  background: oklch(0.06 0.01 258 / 58%);
+  backdrop-filter: blur(4px);
+  cursor: pointer;
+}
+
+.camera-lens-sheet {
+  position: fixed;
+  z-index: 21;
+  inset: auto 0 0;
+  width: min(100%, 520px);
+  max-height: min(72vh, 540px);
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 16px max(18px, env(safe-area-inset-bottom));
+  border-top: 1px solid oklch(1 0 0 / 18%);
+  border-inline: 1px solid oklch(1 0 0 / 12%);
+  border-radius: 18px 18px 0 0;
+  background: oklch(0.13 0.014 258 / 94%);
+  color: var(--camera-foreground);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 -16px 48px oklch(0.04 0.01 258 / 52%);
+}
+
+.lens-sheet-handle {
+  width: 38px;
+  height: 4px;
+  margin: 0 auto 2px;
+  border-radius: 999px;
+  background: oklch(1 0 0 / 26%);
+}
+
+.lens-sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lens-sheet-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 750;
+}
+
+.lens-sheet-meta {
+  margin: 2px 0 0;
+  color: var(--color-muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.lens-sheet-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lens-sheet-icon-btn {
+  width: 44px;
+  height: 44px;
+  color: var(--camera-foreground);
+}
+
+.lens-sheet-caption {
+  margin: 0;
+  color: var(--color-muted-foreground);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.lens-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+
+.lens-sheet-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px;
+  border: 1px solid oklch(1 0 0 / 14%);
+  border-radius: 10px;
+  background: oklch(0.18 0.014 256 / 86%);
+}
+
+.lens-row-select {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--camera-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+
+.lens-row-select-active {
+  border-color: var(--color-primary);
+  background: oklch(0.86 0.19 132 / 14%);
+}
+
+.lens-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.lens-row-state {
+  flex: 0 0 auto;
+  color: var(--color-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.lens-preset-buttons {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.lens-preset-button {
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 8px;
+  border: 1px solid oklch(1 0 0 / 16%);
+  border-radius: 8px;
+  background: oklch(0.22 0.014 256);
+  color: var(--camera-foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lens-preset-button-active {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+}
+
+.lens-sheet-empty {
+  display: grid;
+  gap: 10px;
+  padding: 8px 0 4px;
+  color: var(--color-muted-foreground);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.lens-sheet-empty p {
+  margin: 0;
+}
+
+.lens-sheet-switch-btn,
+.lens-sheet-reset-btn {
+  min-height: 44px;
+  justify-self: start;
+}
+
+.lens-sheet-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
 .hud-alert {
   display: flex;
   width: 100%;
