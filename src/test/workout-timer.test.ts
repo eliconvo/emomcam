@@ -6,6 +6,8 @@ import {
   getCountdownRemainingSeconds,
   getBeepIndex,
   getMillisecondsUntilNextBeep,
+  getRoundNumber,
+  getRoundRemainingMilliseconds,
   SUGGESTED_INTERVALS_SECONDS,
 } from "@/lib/workout-timer";
 
@@ -31,6 +33,18 @@ describe("workout interval timing", () => {
     expect(getMillisecondsUntilNextBeep(0, 60)).toBe(60_000);
     expect(getMillisecondsUntilNextBeep(95_000, 120)).toBe(25_000);
     expect(getMillisecondsUntilNextBeep(2_500, 3)).toBe(500);
+  });
+
+  it("tracks current round number and per-round remaining timer", () => {
+    expect(getRoundNumber(0, 15)).toBe(1);
+    expect(getRoundRemainingMilliseconds(0, 15)).toBe(15_000);
+    expect(getRoundNumber(14_500, 15)).toBe(1);
+    expect(getRoundRemainingMilliseconds(14_500, 15)).toBe(500);
+
+    expect(getRoundNumber(15_000, 15)).toBe(2);
+    expect(getRoundRemainingMilliseconds(15_000, 15)).toBe(15_000);
+    expect(getRoundNumber(29_999, 15)).toBe(2);
+    expect(getRoundRemainingMilliseconds(29_999, 15)).toBe(1);
   });
 
   it("formats recorded time in minutes, seconds, and hundredths", () => {

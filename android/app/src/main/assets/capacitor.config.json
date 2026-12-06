@@ -1,0 +1,10 @@
+{
+	"appId": "com.emomcam.app",
+	"appName": "emomcam",
+	"webDir": "dist-android",
+	"backgroundColor": "#141820",
+	"android": {
+		"allowMixedContent": false,
+		"captureInput": true
+	}
+}

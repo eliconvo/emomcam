@@ -1,24 +1,32 @@
+import { PWAInstallButton } from "@/components/PWAInstallButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
   AlertCircle,
+  ArrowLeft,
   Camera,
   Check,
   Circle,
   Download,
   FlipHorizontal,
-  Headphones,
   Minus,
   Pause,
   Play,
   Plus,
+  Repeat,
   RotateCcw,
   Square,
+  Timer,
   Volume2,
-  ZoomOut,
 } from "lucide-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -26,23 +34,35 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   COUNTDOWN_DURATION_SECONDS,
   formatElapsedTime,
-  getCountdownRemainingSeconds,
   getBeepIndex,
+  getCountdownRemainingSeconds,
   getMillisecondsUntilNextBeep,
+  getRoundNumber,
+  getRoundRemainingMilliseconds,
   MAX_INTERVAL_SECONDS,
   MIN_INTERVAL_SECONDS,
   SUGGESTED_INTERVALS_SECONDS,
+  type TimerDisplayMode,
 } from "@/lib/workout-timer";
 
 type SessionPhase = "ready" | "countdown" | "recording" | "paused" | "finishing" | "complete";
 
-type CueSound = "foghorn" | "buzzer" | "school-bell" | "airhorn";
+type CueSound = "beep" | "airhorn" | "school-bell" | "buzzer" | "foghorn";
+
+type ZoomLevel = 0.5 | 1 | 3;
+
+const ZOOM_OPTIONS: { value: ZoomLevel; label: string; ariaLabel: string }[] = [
+  { value: 0.5, label: "0.5×", ariaLabel: "0.5x wide framing" },
+  { value: 1, label: "1×", ariaLabel: "1x normal framing" },
+  { value: 3, label: "3×", ariaLabel: "3x zoomed in" },
+];
 
 const CUE_SOUNDS: { value: CueSound; label: string }[] = [
-  { value: "foghorn", label: "Foghorn" },
-  { value: "buzzer", label: "Buzzer" },
-  { value: "school-bell", label: "School bell" },
+  { value: "beep", label: "Beep" },
   { value: "airhorn", label: "Airhorn" },
+  { value: "school-bell", label: "School bell" },
+  { value: "buzzer", label: "Buzzer" },
+  { value: "foghorn", label: "Foghorn" },
 ];
 const CAPTURE_WIDTH = 1080;
 const CAPTURE_HEIGHT = 1920;
@@ -69,7 +89,7 @@ export const Route = createFileRoute("/")({
   component: WorkoutRecorder,
 });
 
-function WorkoutRecorder() {
+export function WorkoutRecorder() {
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [cameraFacing, setCameraFacing] = useState<"environment" | "user">("environment");
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -80,7 +100,8 @@ function WorkoutRecorder() {
   const [beepsEnabled, setBeepsEnabled] = useState(true);
   const [countdownEnabled, setCountdownEnabled] = useState(false);
   const [countdownRemaining, setCountdownRemaining] = useState(COUNTDOWN_DURATION_SECONDS);
-  const [zoomLevel, setZoomLevel] = useState<0.5 | 1>(1);
+  const [timerDisplayMode, setTimerDisplayMode] = useState<TimerDisplayMode>("total");
+  const [zoomLevel, setZoomLevel] = useState<ZoomLevel>(1);
   const [cueSound, setCueSound] = useState<CueSound>("school-bell");
   const [cueVolume, setCueVolume] = useState(0.75);
   const [elapsedMilliseconds, setElapsedMilliseconds] = useState(0);
@@ -88,10 +109,14 @@ function WorkoutRecorder() {
   const [recordingUrl, setRecordingUrl] = useState<string | null>(null);
   const [recordingName, setRecordingName] = useState("emomcam-workout.webm");
   const [recordingError, setRecordingError] = useState<string | null>(null);
+  const [isSavingToAndroid, setIsSavingToAndroid] = useState(false);
+  const [savedToAndroid, setSavedToAndroid] = useState(false);
 
   const sourceVideoRef = useRef<HTMLVideoElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraFacingRef = useRef(cameraFacing);
+  const zoomLevelRef = useRef<ZoomLevel>(zoomLevel);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const captureVideoTrackRef = useRef<MediaStreamTrack | null>(null);
   const recordingChunksRef = useRef<Blob[]>([]);
@@ -99,39 +124,49 @@ function WorkoutRecorder() {
   const recordingAudioDestinationRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const microphoneSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const recordingUrlRef = useRef<string | null>(null);
+  const recordingBlobRef = useRef<Blob | null>(null);
+  const recordingMimeRef = useRef("video/webm");
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const sessionStartedAtRef = useRef<number | null>(null);
   const elapsedBeforeStartRef = useRef(0);
   const lastBeepIndexRef = useRef(0);
   const countdownStartedAtRef = useRef<number | null>(null);
   const countdownRemainingRef = useRef(COUNTDOWN_DURATION_SECONDS);
+  const beepsEnabledRef = useRef(beepsEnabled);
+  const cueSoundRef = useRef(cueSound);
+  const cueVolumeRef = useRef(cueVolume);
   const timerSnapshotRef = useRef({
     elapsedMilliseconds: 0,
     intervalSeconds: 60,
     phase: "ready" as SessionPhase,
     countdownRemaining: COUNTDOWN_DURATION_SECONDS,
+    timerDisplayMode: "total" as TimerDisplayMode,
   });
 
-  timerSnapshotRef.current = { elapsedMilliseconds, intervalSeconds, phase, countdownRemaining };
+  cameraFacingRef.current = cameraFacing;
+  zoomLevelRef.current = zoomLevel;
+  beepsEnabledRef.current = beepsEnabled;
+  cueSoundRef.current = cueSound;
+  cueVolumeRef.current = cueVolume;
+  timerSnapshotRef.current = {
+    elapsedMilliseconds,
+    intervalSeconds,
+    phase,
+    countdownRemaining,
+    timerDisplayMode,
+  };
 
-  const sessionLocked = phase === "countdown" || phase === "recording" || phase === "paused" || phase === "finishing";
+  const sessionLocked =
+    phase === "countdown" || phase === "recording" || phase === "paused" || phase === "finishing";
   const nextBeepIn = getMillisecondsUntilNextBeep(elapsedMilliseconds, intervalSeconds);
-  const cameraStatus = cameraStream
-    ? phase === "recording"
-      ? "RECORDING"
-      : phase === "countdown"
-        ? "COUNTDOWN"
-        : phase === "paused"
-          ? "PAUSED"
-          : phase === "complete"
-            ? "CLIP READY"
-            : "CAMERA READY"
-    : "CAMERA OFF";
 
   const releaseRecordingUrl = useCallback(() => {
     if (recordingUrlRef.current) {
       URL.revokeObjectURL(recordingUrlRef.current);
       recordingUrlRef.current = null;
     }
+    recordingBlobRef.current = null;
+    setSavedToAndroid(false);
     setRecordingUrl(null);
   }, []);
 
@@ -142,49 +177,400 @@ function WorkoutRecorder() {
     recordingAudioDestinationRef.current = null;
   }, []);
 
-  const openCamera = useCallback(async (facing: "environment" | "user" = cameraFacing) => {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError("Camera access needs a secure browser connection. Open this page over HTTPS and try again.");
-      return false;
+  const releaseWakeLock = useCallback(() => {
+    const sentinel = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (sentinel) {
+      void sentinel.release().catch(() => {});
     }
+  }, []);
 
-    setCameraError(null);
-    setCameraReady(false);
-
+  const requestWakeLock = useCallback(async () => {
     try {
-      const nextStream = await navigator.mediaDevices.getUserMedia({
-          video: {
-          facingMode: { ideal: facing },
-          width: { ideal: 1080 },
-          height: { ideal: 1920 },
-        },
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-
-      const previousStream = cameraStreamRef.current;
-      cameraStreamRef.current = nextStream;
-      setCameraStream(nextStream);
-      setCameraFacing(facing);
-      previousStream?.getTracks().forEach((track) => track.stop());
-      return true;
-    } catch (error) {
-      const errorName = error instanceof Error ? error.name : "";
-      if (errorName === "NotAllowedError" || errorName === "SecurityError") {
-        setCameraError("Allow camera and microphone access in your browser settings, then try again.");
-      } else if (errorName === "NotFoundError" || errorName === "DevicesNotFoundError") {
-        setCameraError("A camera and microphone could not be found on this device.");
-      } else if (errorName === "NotReadableError" || errorName === "TrackStartError") {
-        setCameraError("The camera is already in use by another app. Close it and try again.");
-      } else {
-        setCameraError("The camera could not be opened. Check your browser permissions and try again.");
+      const nav = navigator as Navigator & {
+        wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+      };
+      if (nav.wakeLock && !wakeLockRef.current) {
+        wakeLockRef.current = await nav.wakeLock.request("screen");
       }
-      return false;
+    } catch {
+      // Wake Lock is optional; ignore on unsupported browsers or battery saver mode.
     }
-  }, [cameraFacing]);
+  }, []);
+
+  const ensureAudioContext = useCallback(async () => {
+    const AudioCtx =
+      window.AudioContext ??
+      (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (typeof AudioCtx !== "function") {
+      throw new Error("Audio playback is not supported in this browser.");
+    }
+
+    if (!audioContextRef.current || audioContextRef.current.state === "closed") {
+      audioContextRef.current = new AudioCtx();
+    }
+
+    if (audioContextRef.current.state === "suspended") {
+      await audioContextRef.current.resume();
+    }
+
+    return audioContextRef.current;
+  }, []);
+
+  const playCountdownBeep = useCallback(() => {
+    const context = audioContextRef.current;
+    if (!context || context.state !== "running") return;
+
+    const startedAt = context.currentTime;
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    const peak = Math.max(0.001, cueVolumeRef.current * 0.35);
+
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(660, startedAt);
+    gain.gain.setValueAtTime(0.001, startedAt);
+    gain.gain.exponentialRampToValueAtTime(peak, startedAt + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, startedAt + 0.14);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    if (recordingAudioDestinationRef.current) {
+      gain.connect(recordingAudioDestinationRef.current);
+    }
+    oscillator.start(startedAt);
+    oscillator.stop(startedAt + 0.16);
+    oscillator.onended = () => {
+      oscillator.disconnect();
+      gain.disconnect();
+    };
+  }, []);
+
+  const playTone = useCallback(() => {
+    const context = audioContextRef.current;
+    if (!context || context.state !== "running") return;
+
+    const startedAt = context.currentTime;
+    const volume = Math.max(0.001, cueVolumeRef.current);
+
+    const masterGain = context.createGain();
+    masterGain.gain.setValueAtTime(volume, startedAt);
+
+    let outputNode: AudioNode = masterGain;
+    if (typeof context.createDynamicsCompressor === "function") {
+      const compressor = context.createDynamicsCompressor();
+      compressor.threshold.setValueAtTime(-12, startedAt);
+      compressor.knee.setValueAtTime(8, startedAt);
+      compressor.ratio.setValueAtTime(6, startedAt);
+      compressor.attack.setValueAtTime(0.003, startedAt);
+      compressor.release.setValueAtTime(0.15, startedAt);
+      masterGain.connect(compressor);
+      outputNode = compressor;
+    }
+
+    outputNode.connect(context.destination);
+    if (recordingAudioDestinationRef.current) {
+      outputNode.connect(recordingAudioDestinationRef.current);
+    }
+
+    const scheduleVoice = (
+      type: OscillatorType,
+      freqStart: number,
+      freqEnd: number,
+      start: number,
+      duration: number,
+      level: number,
+      attack = 0.018,
+      target: AudioNode = masterGain,
+    ) => {
+      const osc = context.createOscillator();
+      const gain = context.createGain();
+
+      osc.type = type;
+      osc.frequency.setValueAtTime(freqStart, start);
+      if (freqEnd !== freqStart) {
+        osc.frequency.exponentialRampToValueAtTime(
+          Math.max(20, freqEnd),
+          start + Math.min(0.06, duration * 0.4),
+        );
+      }
+
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(Math.max(0.002, level), start + attack);
+      gain.gain.setValueAtTime(Math.max(0.002, level), start + Math.max(attack, duration - 0.08));
+      gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+
+      osc.connect(gain);
+      gain.connect(target);
+      osc.start(start);
+      osc.stop(start + duration + 0.02);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+    };
+
+    const sound = cueSoundRef.current;
+
+    if (sound === "beep") {
+      // Crisp 0.5s gym-timer beep
+      const beepDuration = 0.5;
+      scheduleVoice("sine", 987.77, 987.77, startedAt, beepDuration, 0.55, 0.012);
+      scheduleVoice("triangle", 1_975.53, 1_975.53, startedAt, beepDuration, 0.22, 0.012);
+      return;
+    }
+
+    if (sound === "airhorn") {
+      // Punchy 0.5s double-blast sports airhorn
+      let hornBus: AudioNode = masterGain;
+      if (typeof context.createBiquadFilter === "function") {
+        const filter = context.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(2_900, startedAt);
+        filter.Q.setValueAtTime(2.2, startedAt);
+        filter.connect(masterGain);
+        hornBus = filter;
+      }
+
+      const blasts = [
+        { offset: 0, duration: 0.11 },
+        { offset: 0.14, duration: 0.36 },
+      ];
+      const hornVoices = [
+        { start: 325, end: 349.23, level: 0.48 },
+        { start: 435, end: 466.16, level: 0.42 },
+        { start: 492, end: 523.25, level: 0.36 },
+        { start: 500, end: 530, level: 0.28 },
+      ];
+
+      for (const blast of blasts) {
+        for (const voice of hornVoices) {
+          scheduleVoice(
+            "sawtooth",
+            voice.start,
+            voice.end,
+            startedAt + blast.offset,
+            blast.duration,
+            voice.level,
+            0.01,
+            hornBus,
+          );
+        }
+      }
+      return;
+    }
+
+    if (sound === "school-bell") {
+      // Crisp 0.5s mechanical bell with rapid clapper strike trill
+      const bellDuration = 0.5;
+      const trillDuration = 0.36;
+      const strikeBus = context.createGain();
+      strikeBus.gain.setValueAtTime(0.55, startedAt);
+
+      const clapperLfo = context.createOscillator();
+      const clapperDepth = context.createGain();
+      clapperLfo.type = "square";
+      clapperLfo.frequency.setValueAtTime(24, startedAt);
+      clapperDepth.gain.setValueAtTime(0.45, startedAt);
+      clapperDepth.gain.setValueAtTime(0.45, startedAt + trillDuration);
+      clapperDepth.gain.linearRampToValueAtTime(0, startedAt + trillDuration + 0.04);
+      clapperLfo.connect(clapperDepth);
+      clapperDepth.connect(strikeBus.gain);
+      clapperLfo.start(startedAt);
+      clapperLfo.stop(startedAt + bellDuration + 0.01);
+      clapperLfo.onended = () => {
+        clapperLfo.disconnect();
+        clapperDepth.disconnect();
+        strikeBus.disconnect();
+      };
+
+      strikeBus.connect(masterGain);
+
+      const partials = [
+        { freq: 1_380, type: "triangle" as OscillatorType, level: 0.46 },
+        { freq: 2_090, type: "sine" as OscillatorType, level: 0.36 },
+        { freq: 2_780, type: "sine" as OscillatorType, level: 0.32 },
+        { freq: 3_620, type: "sine" as OscillatorType, level: 0.22 },
+      ];
+
+      for (const partial of partials) {
+        const osc = context.createOscillator();
+        const env = context.createGain();
+        osc.type = partial.type;
+        osc.frequency.setValueAtTime(partial.freq, startedAt);
+        env.gain.setValueAtTime(0.001, startedAt);
+        env.gain.exponentialRampToValueAtTime(partial.level, startedAt + 0.012);
+        env.gain.setValueAtTime(partial.level, startedAt + trillDuration);
+        env.gain.exponentialRampToValueAtTime(0.001, startedAt + bellDuration);
+        osc.connect(env);
+        env.connect(strikeBus);
+        osc.start(startedAt);
+        osc.stop(startedAt + bellDuration + 0.01);
+        osc.onended = () => {
+          osc.disconnect();
+          env.disconnect();
+        };
+      }
+      return;
+    }
+
+    if (sound === "buzzer") {
+      // 0.5s scoreboard / game-show buzzer
+      const buzzDuration = 0.5;
+      let buzzBus: AudioNode = masterGain;
+      if (typeof context.createBiquadFilter === "function") {
+        const filter = context.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(1_250, startedAt);
+        filter.Q.setValueAtTime(1.8, startedAt);
+        filter.connect(masterGain);
+        buzzBus = filter;
+      }
+
+      const buzzVoices = [
+        { freq: 95, type: "sawtooth" as OscillatorType, level: 0.42 },
+        { freq: 110, type: "square" as OscillatorType, level: 0.38 },
+        { freq: 146.83, type: "sawtooth" as OscillatorType, level: 0.34 },
+        { freq: 155.56, type: "square" as OscillatorType, level: 0.28 },
+        { freq: 220, type: "square" as OscillatorType, level: 0.22 },
+      ];
+
+      for (const voice of buzzVoices) {
+        scheduleVoice(
+          voice.type,
+          voice.freq,
+          voice.freq,
+          startedAt,
+          buzzDuration,
+          voice.level,
+          0.012,
+          buzzBus,
+        );
+      }
+      return;
+    }
+
+    // Foghorn: 0.5s deep ship warning blast
+    const hornDuration = 0.5;
+    let fogBus: AudioNode = masterGain;
+    if (typeof context.createBiquadFilter === "function") {
+      const filter = context.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(680, startedAt);
+      filter.Q.setValueAtTime(1.8, startedAt);
+      filter.connect(masterGain);
+      fogBus = filter;
+    }
+
+    const fogVoices = [
+      { freq: 65.41, level: 0.56 },
+      { freq: 98.0, level: 0.44 },
+      { freq: 130.81, level: 0.34 },
+      { freq: 132.2, level: 0.26 },
+    ];
+
+    for (const voice of fogVoices) {
+      const osc = context.createOscillator();
+      const gain = context.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(voice.freq, startedAt);
+      osc.frequency.setValueAtTime(voice.freq, startedAt + hornDuration - 0.16);
+      osc.frequency.exponentialRampToValueAtTime(voice.freq * 0.96, startedAt + hornDuration);
+
+      gain.gain.setValueAtTime(0.001, startedAt);
+      gain.gain.exponentialRampToValueAtTime(voice.level, startedAt + 0.06);
+      gain.gain.setValueAtTime(voice.level, startedAt + hornDuration - 0.12);
+      gain.gain.exponentialRampToValueAtTime(0.001, startedAt + hornDuration);
+
+      osc.connect(gain);
+      gain.connect(fogBus);
+      osc.start(startedAt);
+      osc.stop(startedAt + hornDuration + 0.01);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+    }
+  }, []);
+
+  const openCamera = useCallback(
+    async (facing: "environment" | "user" = cameraFacing) => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraError(
+          "Camera access needs a secure browser connection. Open this page over HTTPS and try again.",
+        );
+        return false;
+      }
+
+      setCameraError(null);
+      setCameraReady(false);
+
+      try {
+        let nextStream: MediaStream;
+        try {
+          nextStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: facing },
+              width: { ideal: 1080 },
+              height: { ideal: 1920 },
+            },
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+        } catch (constraintError) {
+          const name = constraintError instanceof Error ? constraintError.name : "";
+          if (name === "OverconstrainedError" || name === "TypeError") {
+            nextStream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: facing } },
+              audio: true,
+            });
+          } else {
+            throw constraintError;
+          }
+        }
+
+        const previousStream = cameraStreamRef.current;
+        cameraStreamRef.current = nextStream;
+        setCameraStream(nextStream);
+        setCameraFacing(facing);
+        previousStream?.getTracks().forEach((track) => track.stop());
+        return true;
+      } catch (error) {
+        const errorName = error instanceof Error ? error.name : "";
+        if (errorName === "NotAllowedError" || errorName === "SecurityError") {
+          setCameraError(
+            "Allow camera and microphone access in your browser settings, then try again.",
+          );
+        } else if (errorName === "NotFoundError" || errorName === "DevicesNotFoundError") {
+          setCameraError("A camera and microphone could not be found on this device.");
+        } else if (errorName === "NotReadableError" || errorName === "TrackStartError") {
+          setCameraError("The camera is already in use by another app. Close it and try again.");
+        } else {
+          setCameraError(
+            "The camera could not be opened. Check your browser permissions and try again.",
+          );
+        }
+        return false;
+      }
+    },
+    [cameraFacing],
+  );
+
+  const closeCamera = useCallback(() => {
+    if (sessionLocked) return;
+    releaseRecordingUrl();
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+    setCameraStream(null);
+    setCameraReady(false);
+    setCameraError(null);
+    setRecordingError(null);
+    setElapsedMilliseconds(0);
+    elapsedBeforeStartRef.current = 0;
+    lastBeepIndexRef.current = 0;
+    setPhase("ready");
+  }, [releaseRecordingUrl, sessionLocked]);
 
   useEffect(() => {
     const video = sourceVideoRef.current;
@@ -219,53 +605,69 @@ function WorkoutRecorder() {
       context.fillRect(0, 0, width, height);
 
       if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
-        const scale = Math.max(width / video.videoWidth, height / video.videoHeight) * zoomLevel;
+        const coverScale = Math.max(width / video.videoWidth, height / video.videoHeight);
+        const containScale = Math.min(width / video.videoWidth, height / video.videoHeight);
+        const currentZoom = zoomLevelRef.current;
+        const scale =
+          currentZoom === 0.5
+            ? containScale < coverScale * 0.98
+              ? containScale
+              : coverScale * 0.5
+            : coverScale * currentZoom;
         const drawnWidth = video.videoWidth * scale;
         const drawnHeight = video.videoHeight * scale;
-        context.drawImage(
-          video,
-          (width - drawnWidth) / 2,
-          (height - drawnHeight) / 2,
-          drawnWidth,
-          drawnHeight,
-        );
+        const drawX = (width - drawnWidth) / 2;
+        const drawY = (height - drawnHeight) / 2;
+
+        if (cameraFacingRef.current === "user") {
+          context.save();
+          context.translate(width, 0);
+          context.scale(-1, 1);
+          context.drawImage(video, drawX, drawY, drawnWidth, drawnHeight);
+          context.restore();
+        } else {
+          context.drawImage(video, drawX, drawY, drawnWidth, drawnHeight);
+        }
       }
 
       const snapshot = timerSnapshotRef.current;
       if (snapshot.phase !== "ready") {
-        const overlayTop = height - 250;
+        const overlayTop = height - 200;
         context.fillStyle = cameraOverlay;
-        context.fillRect(44, overlayTop, width - 88, 210);
+        context.fillRect(44, overlayTop, width - 88, 160);
+
+        const isRoundsOverlay = snapshot.timerDisplayMode === "rounds";
+        const overlayRound = getRoundNumber(snapshot.elapsedMilliseconds, snapshot.intervalSeconds);
+        const overlayLabel =
+          snapshot.phase === "countdown"
+            ? "STARTS IN"
+            : snapshot.phase === "paused"
+              ? isRoundsOverlay
+                ? `ROUND ${overlayRound} · PAUSED`
+                : "PAUSED"
+              : isRoundsOverlay
+                ? `ROUND ${overlayRound}`
+                : "TOTAL TIME";
+        const overlayClockMs =
+          snapshot.phase === "countdown"
+            ? snapshot.countdownRemaining * 1_000
+            : isRoundsOverlay
+              ? getRoundRemainingMilliseconds(
+                  snapshot.elapsedMilliseconds,
+                  snapshot.intervalSeconds,
+                )
+              : snapshot.elapsedMilliseconds;
 
         context.fillStyle = cameraAccent;
         context.font = "600 25px sans-serif";
         context.textAlign = "left";
-        context.fillText(
-          snapshot.phase === "countdown"
-            ? "STARTS IN"
-            : snapshot.phase === "paused"
-              ? "SESSION PAUSED"
-              : "ROUND TIME",
-          78,
-          overlayTop + 51,
-        );
+        context.fillText(overlayLabel, 78, overlayTop + 46);
 
         context.fillStyle = cameraForeground;
         context.font = "700 78px ui-monospace, monospace";
-        context.fillText(
-          formatElapsedTime(
-            snapshot.phase === "countdown"
-              ? snapshot.countdownRemaining * 1_000
-              : snapshot.elapsedMilliseconds,
-          ),
-          76,
-          overlayTop + 136,
-        );
+        context.fillText(formatElapsedTime(overlayClockMs), 76, overlayTop + 132);
 
-        context.font = "600 23px sans-serif";
-        context.fillText("emomcam", 78, overlayTop + 178);
-
-        if (snapshot.phase === "recording") {
+        if (snapshot.phase === "recording" || snapshot.phase === "countdown") {
           context.fillStyle = cameraAccent;
           context.beginPath();
           context.arc(width - 91, 77, 12, 0, Math.PI * 2);
@@ -278,7 +680,15 @@ function WorkoutRecorder() {
 
     drawFrame();
     return () => window.cancelAnimationFrame(frameId);
-  }, [cameraStream, zoomLevel]);
+  }, [cameraStream]);
+
+  useEffect(() => {
+    if (phase === "countdown" || phase === "recording") {
+      void requestWakeLock();
+    } else {
+      releaseWakeLock();
+    }
+  }, [phase, releaseWakeLock, requestWakeLock]);
 
   useEffect(() => {
     if (phase !== "countdown") return;
@@ -288,8 +698,8 @@ function WorkoutRecorder() {
 
     playCountdownBeep();
     const timerId = window.setInterval(() => {
-      const elapsedMilliseconds = performance.now() - countdownStartedAt;
-      const remainingSeconds = getCountdownRemainingSeconds(elapsedMilliseconds);
+      const elapsed = performance.now() - countdownStartedAt;
+      const remainingSeconds = getCountdownRemainingSeconds(elapsed);
       if (remainingSeconds < countdownRemainingRef.current) {
         countdownRemainingRef.current = remainingSeconds;
         setCountdownRemaining(remainingSeconds);
@@ -301,12 +711,15 @@ function WorkoutRecorder() {
         sessionStartedAtRef.current = countdownStartedAt + COUNTDOWN_DURATION_SECONDS * 1_000;
         elapsedBeforeStartRef.current = 0;
         lastBeepIndexRef.current = 0;
+        if (beepsEnabledRef.current) {
+          playTone();
+        }
         setPhase("recording");
       }
     }, 50);
 
     return () => window.clearInterval(timerId);
-  }, [phase, cueVolume]);
+  }, [phase, playCountdownBeep, playTone]);
 
   useEffect(() => {
     if (phase !== "recording" || sessionStartedAtRef.current === null) return;
@@ -328,88 +741,21 @@ function WorkoutRecorder() {
     tick();
     const timerId = window.setInterval(tick, 50);
     return () => window.clearInterval(timerId);
-  }, [beepsEnabled, intervalSeconds, phase]);
+  }, [beepsEnabled, intervalSeconds, phase, playTone]);
 
-  useEffect(() => () => {
-    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
-    captureVideoTrackRef.current?.stop();
-    cleanupRecordingAudio();
-    if (audioContextRef.current && audioContextRef.current.state !== "closed") {
-      void audioContextRef.current.close();
-    }
-    if (recordingUrlRef.current) URL.revokeObjectURL(recordingUrlRef.current);
-  }, [cleanupRecordingAudio]);
-
-  const ensureAudioContext = useCallback(async () => {
-    if (typeof window.AudioContext !== "function") {
-      throw new Error("Audio playback is not supported in this browser.");
-    }
-
-    if (!audioContextRef.current || audioContextRef.current.state === "closed") {
-      audioContextRef.current = new window.AudioContext();
-    }
-
-    if (audioContextRef.current.state === "suspended") {
-      await audioContextRef.current.resume();
-    }
-
-    return audioContextRef.current;
-  }, []);
-
-  function playTone() {
-    const context = audioContextRef.current;
-    if (!context || context.state !== "running") return;
-
-    const startedAt = context.currentTime;
-    const soundProfiles: Record<CueSound, { duration: number; notes: { frequency: number; type: OscillatorType; level: number }[] }> = {
-      foghorn: {
-        duration: 1.25,
-        notes: [
-          { frequency: 98, type: "sawtooth", level: 0.52 },
-          { frequency: 147, type: "sawtooth", level: 0.32 },
-        ],
-      },
-      buzzer: {
-        duration: 0.58,
-        notes: [
-          { frequency: 220, type: "square", level: 0.42 },
-          { frequency: 277, type: "square", level: 0.2 },
-        ],
-      },
-      "school-bell": {
-        duration: 0.82,
-        notes: [
-          { frequency: 880, type: "sine", level: 0.44 },
-          { frequency: 1_174.66, type: "sine", level: 0.3 },
-          { frequency: 1_760, type: "sine", level: 0.16 },
-        ],
-      },
-    };
-    const profile = soundProfiles[cueSound];
-
-    for (const note of profile.notes) {
-      const oscillator = context.createOscillator();
-      const gain = context.createGain();
-      const peak = Math.max(0.001, cueVolume * note.level);
-
-      oscillator.type = note.type;
-      oscillator.frequency.setValueAtTime(note.frequency, startedAt);
-      gain.gain.setValueAtTime(0.001, startedAt);
-      gain.gain.exponentialRampToValueAtTime(peak, startedAt + 0.025);
-      gain.gain.exponentialRampToValueAtTime(0.001, startedAt + profile.duration);
-      oscillator.connect(gain);
-      gain.connect(context.destination);
-      if (recordingAudioDestinationRef.current) {
-        gain.connect(recordingAudioDestinationRef.current);
+  useEffect(
+    () => () => {
+      releaseWakeLock();
+      cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+      captureVideoTrackRef.current?.stop();
+      cleanupRecordingAudio();
+      if (audioContextRef.current && audioContextRef.current.state !== "closed") {
+        void audioContextRef.current.close();
       }
-      oscillator.start(startedAt);
-      oscillator.stop(startedAt + profile.duration + 0.02);
-      oscillator.onended = () => {
-        oscillator.disconnect();
-        gain.disconnect();
-      };
-    }
-  }
+      if (recordingUrlRef.current) URL.revokeObjectURL(recordingUrlRef.current);
+    },
+    [cleanupRecordingAudio, releaseWakeLock],
+  );
 
   const handlePreviewTone = async () => {
     try {
@@ -420,13 +766,24 @@ function WorkoutRecorder() {
     }
   };
 
+  const handleEnableCamera = async () => {
+    setCameraError(null);
+    setRecordingError(null);
+    setIsStarting(true);
+    try {
+      const cameraPromise = openCamera(cameraFacing);
+      void ensureAudioContext().catch(() => {});
+      await cameraPromise;
+    } finally {
+      setIsStarting(false);
+    }
+  };
+
   const handleStart = async () => {
     setRecordingError(null);
 
     if (!cameraStream) {
-      setIsStarting(true);
-      await openCamera(cameraFacing);
-      setIsStarting(false);
+      await handleEnableCamera();
       return;
     }
 
@@ -462,8 +819,16 @@ function WorkoutRecorder() {
       const recordedAudioTrack = recordingAudioDestination.stream.getAudioTracks()[0];
       if (!recordedAudioTrack) throw new Error("The workout audio could not be captured.");
       const recordedStream = new MediaStream([captureVideoTrack, recordedAudioTrack]);
-      const mimeType = ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"].find((type) =>
-        MediaRecorder.isTypeSupported(type),
+      const mimeType = [
+        "video/webm;codecs=vp8,opus",
+        "video/webm;codecs=vp9,opus",
+        "video/webm",
+        "video/mp4;codecs=avc1,mp4a.40.2",
+        "video/mp4",
+      ].find(
+        (type) =>
+          typeof MediaRecorder.isTypeSupported === "function" &&
+          MediaRecorder.isTypeSupported(type),
       );
       const recorder = new MediaRecorder(recordedStream, mimeType ? { mimeType } : undefined);
 
@@ -486,28 +851,43 @@ function WorkoutRecorder() {
         captureVideoTrackRef.current?.stop();
         captureVideoTrackRef.current = null;
         cleanupRecordingAudio();
+        recordingBlobRef.current = videoBlob;
+        recordingMimeRef.current = videoType;
         recordingUrlRef.current = videoUrl;
+        setSavedToAndroid(false);
         setRecordingName(`emomcam-${timestamp}.${fileExtension}`);
         setRecordingUrl(videoUrl);
         setPhase("complete");
         mediaRecorderRef.current = null;
       };
 
-      sessionStartedAtRef.current = performance.now();
       elapsedBeforeStartRef.current = 0;
       lastBeepIndexRef.current = 0;
       setElapsedMilliseconds(0);
-      setPhase("recording");
       mediaRecorderRef.current = recorder;
       recorder.start(250);
+
+      if (countdownEnabled) {
+        countdownStartedAtRef.current = performance.now();
+        countdownRemainingRef.current = COUNTDOWN_DURATION_SECONDS;
+        sessionStartedAtRef.current = null;
+        setCountdownRemaining(COUNTDOWN_DURATION_SECONDS);
+        setPhase("countdown");
+      } else {
+        countdownStartedAtRef.current = null;
+        sessionStartedAtRef.current = performance.now();
+        setPhase("recording");
+      }
     } catch (error) {
-      const message = error instanceof Error ? error.message : "The recording could not be started.";
+      const message =
+        error instanceof Error ? error.message : "The recording could not be started.";
       setRecordingError(message);
       captureVideoTrackRef.current?.stop();
       captureVideoTrackRef.current = null;
       cleanupRecordingAudio();
       setPhase("ready");
       sessionStartedAtRef.current = null;
+      countdownStartedAtRef.current = null;
     } finally {
       setIsStarting(false);
     }
@@ -547,6 +927,7 @@ function WorkoutRecorder() {
       setElapsedMilliseconds(elapsedBeforeStartRef.current);
     }
 
+    countdownStartedAtRef.current = null;
     sessionStartedAtRef.current = null;
     setPhase("finishing");
     recorder.stop();
@@ -558,7 +939,49 @@ function WorkoutRecorder() {
     setElapsedMilliseconds(0);
     elapsedBeforeStartRef.current = 0;
     lastBeepIndexRef.current = 0;
+    countdownStartedAtRef.current = null;
+    countdownRemainingRef.current = COUNTDOWN_DURATION_SECONDS;
+    setCountdownRemaining(COUNTDOWN_DURATION_SECONDS);
     setPhase("ready");
+  };
+
+  const androidBridge =
+    typeof window !== "undefined"
+      ? (
+          window as Window & {
+            EmomcamAndroid?: { saveVideo?: (base64: string, mime: string, name: string) => string };
+          }
+        ).EmomcamAndroid
+      : undefined;
+
+  const handleSaveToAndroid = async () => {
+    const saveVideo = androidBridge?.saveVideo;
+    const blob = recordingBlobRef.current;
+    if (!saveVideo || !blob || isSavingToAndroid) return;
+
+    setRecordingError(null);
+    setIsSavingToAndroid(true);
+    try {
+      const base64Data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") resolve(reader.result);
+          else reject(new Error("Could not encode workout clip."));
+        };
+        reader.onerror = () => reject(new Error("Could not read workout clip."));
+        reader.readAsDataURL(blob);
+      });
+      const result = saveVideo(base64Data, recordingMimeRef.current, recordingName);
+      if (result === "ok") {
+        setSavedToAndroid(true);
+      } else {
+        setRecordingError(result.replace(/^error:/, "") || "Could not save workout clip.");
+      }
+    } catch (error) {
+      setRecordingError(error instanceof Error ? error.message : "Could not save clip to device.");
+    } finally {
+      setIsSavingToAndroid(false);
+    }
   };
 
   const handleFlipCamera = async () => {
@@ -576,176 +999,70 @@ function WorkoutRecorder() {
 
   const commitIntervalDraft = () => {
     const parsedValue = Number(intervalDraft);
-    setInterval(Number.isFinite(parsedValue) && parsedValue > 0 ? Math.round(parsedValue) : intervalSeconds);
+    setInterval(
+      Number.isFinite(parsedValue) && parsedValue > 0 ? Math.round(parsedValue) : intervalSeconds,
+    );
   };
 
   const isPlayingClip = phase === "complete" && recordingUrl !== null;
-  const actionLabel = "Enable camera";
-  const [elapsedMinutes = "00", elapsedSeconds = "00", elapsedHundredths = "00"] =
-    formatElapsedTime(elapsedMilliseconds).split(":");
+  const isRoundsMode = timerDisplayMode === "rounds";
+  const currentRound = getRoundNumber(elapsedMilliseconds, intervalSeconds);
+  const roundRemainingMs = getRoundRemainingMilliseconds(elapsedMilliseconds, intervalSeconds);
+  const hudTimerLabel =
+    phase === "countdown"
+      ? "STARTS IN"
+      : phase === "paused"
+        ? isRoundsMode
+          ? `ROUND ${currentRound} · PAUSED`
+          : "SESSION PAUSED"
+        : phase === "recording"
+          ? isRoundsMode
+            ? `ROUND ${currentRound}`
+            : "TOTAL TIME"
+          : countdownEnabled
+            ? isRoundsMode
+              ? "READY · 10S · ROUND 1"
+              : "READY · 10S COUNTDOWN"
+            : isRoundsMode
+              ? "READY · ROUND 1"
+              : "READY";
+  const hudTimerClockMs =
+    phase === "countdown"
+      ? countdownRemaining * 1_000
+      : phase === "ready"
+        ? isRoundsMode
+          ? intervalSeconds * 1_000
+          : 0
+        : isRoundsMode
+          ? roundRemainingMs
+          : elapsedMilliseconds;
 
-  return (
-    <main className="workout-app">
-      <header className="app-header">
-        <div className="brand-lockup" aria-label="emomcam">
-          <div className="brand-mark" aria-hidden="true"><span /></div>
-          <span className="brand-name">emom<span>cam</span></span>
-        </div>
-
-        <div className="header-status" aria-live="polite">
-          <span className={`status-pip ${phase === "recording" ? "status-pip-live" : ""}`} />
-          <span>{cameraStatus}</span>
-        </div>
-      </header>
-
-      <div className="workspace">
-        <section className="capture-column" aria-labelledby="capture-heading">
-          <div className="section-heading">
-            <div>
-              <p className="eyebrow"><span>01</span> WORKOUT CAMERA</p>
-              <h1 id="capture-heading">Set your <span>frame.</span></h1>
+  if (!cameraStream) {
+    return (
+      <main className="setup-screen">
+        <header className="setup-header">
+          <div className="brand-lockup" aria-label="emomcam">
+            <div className="brand-mark" aria-hidden="true">
+              <span />
             </div>
-            {cameraStream && !isPlayingClip && (
-              <Button
-                className="flip-camera-button"
-                variant="secondary"
-                size="icon"
-                onClick={() => void handleFlipCamera()}
-                disabled={sessionLocked || isStarting}
-                aria-label="Flip camera"
-                title="Flip camera"
-              >
-                <FlipHorizontal aria-hidden="true" />
-              </Button>
-            )}
-          </div>
-
-          <div className="viewfinder">
-            {isPlayingClip ? (
-              <video
-                className="recorded-video"
-                src={recordingUrl}
-                controls
-                playsInline
-                aria-label="Recorded workout with timer overlay"
-              />
-            ) : cameraStream ? (
-              <canvas
-                ref={previewCanvasRef}
-                className="camera-canvas"
-                role="img"
-                aria-label="Live camera preview with timer overlay"
-              />
-            ) : (
-              <div className="camera-placeholder" aria-label="Camera preview">
-                <div className="camera-grid" aria-hidden="true" />
-                <div className="focus-frame" aria-hidden="true">
-                  <i /><i /><i /><i />
-                  <span className="focus-center" />
-                </div>
-                <div className="placeholder-copy">
-                  <span className="placeholder-icon"><Camera size={21} aria-hidden="true" /></span>
-                  <span className="placeholder-title">Camera is ready</span>
-                  <span className="placeholder-subtitle">Waiting for permission</span>
-                </div>
-              </div>
-            )}
-
-            <div className="viewfinder-topline">
-              <span className={`viewfinder-mode ${phase === "recording" ? "viewfinder-mode-live" : ""}`}>
-                <span className="tiny-pip" />
-                {phase === "recording" ? "REC" : phase === "complete" ? "SAVED CLIP" : "9:16 PORTRAIT"}
-              </span>
-              <span className="viewfinder-quality">1080<span> · </span>9:16</span>
-            </div>
-
-            {phase === "ready" && cameraStream && (
-              <div className="preview-overlay-time" aria-hidden="true">
-                <span className="preview-overlay-label">ROUND TIME</span>
-                <span className="preview-overlay-clock">00:00</span>
-              </div>
-            )}
-
-            {phase !== "ready" && !isPlayingClip && (
-              <div className="preview-live-status" aria-live="off">
-                <span className="preview-overlay-label">{phase === "paused" ? "PAUSED" : "ROUND TIME"}</span>
-                <span className="preview-overlay-clock">{formatElapsedTime(elapsedMilliseconds)}</span>
-              </div>
-            )}
-
-            {cameraStream && !isPlayingClip && (phase === "ready" || phase === "recording" || phase === "paused") && (
-              <div className="camera-record-control">
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="icon"
-                  className="camera-record-button"
-                  aria-label={phase === "ready" ? "Start recording" : "Stop recording"}
-                  title={phase === "ready" ? "Start recording" : "Stop recording"}
-                  disabled={isStarting}
-                  onClick={() => {
-                    if (phase === "ready") void handleStart();
-                    else handleFinish();
-                  }}
-                >
-                  {phase === "ready" ? <Circle aria-hidden="true" /> : <Square aria-hidden="true" />}
-                </Button>
-              </div>
-            )}
-
-            {cameraError && !sessionLocked && (
-              <div className="camera-error" role="alert">
-                <AlertCircle size={18} aria-hidden="true" />
-                <span>{cameraError}</span>
-              </div>
-            )}
-          </div>
-
-          <div className="camera-readout">
-            <span className="camera-readout-left">
-              <span className={`status-pip ${cameraStream ? "status-pip-ready" : ""}`} />
-              {cameraStream ? (cameraFacing === "environment" ? "BACK CAMERA" : "FRONT CAMERA") : "CAMERA STANDBY"}
+            <span className="brand-name">
+              emom<span>cam</span>
             </span>
-              <span>{isPlayingClip ? "TIMER BURNED IN" : cameraStream ? "VIDEO + MIC + CUES" : "MIC STANDBY"}</span>
           </div>
 
-          <video
-            ref={sourceVideoRef}
-            className="camera-source"
-            muted
-            autoPlay
-            playsInline
-            aria-hidden="true"
-            onPlaying={() => setCameraReady(true)}
-            onPause={() => setCameraReady(false)}
-          />
-        </section>
+          <PWAInstallButton />
+        </header>
 
-        <aside className="control-column" aria-label="Workout controls">
-          <section className="timer-section" aria-labelledby="timer-heading">
-            <div className="control-section-heading">
-              <div>
-                <p className="eyebrow"><span>02</span> INTERVAL CLOCK</p>
-                <h2 id="timer-heading">Round timer</h2>
-              </div>
-              <span className={`timer-state ${phase === "recording" ? "timer-state-live" : ""}`}>
-                {phase === "recording" ? "LIVE" : phase === "paused" ? "PAUSED" : phase === "complete" ? "DONE" : "READY"}
-              </span>
-            </div>
-
-            <div className="timer-readout" aria-live="off" aria-label={`Elapsed time ${formatElapsedTime(elapsedMilliseconds)}`}>
-                <span className="timer-digits">{elapsedMinutes}</span>
-              <span className="timer-colon">:</span>
-                <span className="timer-digits timer-seconds">{elapsedSeconds}</span>
-                <span className="timer-colon">:</span>
-                <span className="timer-digits timer-hundredths">{elapsedHundredths}</span>
-                <span className="timer-unit">MIN<br />SEC<br />1/100</span>
-            </div>
-
+        <div className="setup-content">
+          <section className="setup-card" aria-label="Workout settings">
             <div className="interval-controls">
               <div className="interval-label-row">
-                <label htmlFor="interval-seconds" className="field-label">BEEP EVERY</label>
-                <span className="next-cue">NEXT <b>{formatElapsedTime(nextBeepIn)}</b></span>
+                <label htmlFor="interval-seconds" className="field-label">
+                  INTERVAL
+                </label>
+                <span className="next-cue">
+                  <b>{formatElapsedTime(intervalSeconds * 1_000)}</b>
+                </span>
               </div>
 
               <div className="interval-stepper">
@@ -756,7 +1073,7 @@ function WorkoutRecorder() {
                   className="stepper-button"
                   aria-label="Decrease beep interval"
                   onClick={() => setInterval(intervalSeconds - 1)}
-                  disabled={sessionLocked || intervalSeconds <= MIN_INTERVAL_SECONDS}
+                  disabled={intervalSeconds <= MIN_INTERVAL_SECONDS}
                 >
                   <Minus aria-hidden="true" />
                 </Button>
@@ -769,7 +1086,6 @@ function WorkoutRecorder() {
                   max={MAX_INTERVAL_SECONDS}
                   step={1}
                   value={intervalDraft}
-                  disabled={sessionLocked}
                   onChange={(event) => setIntervalDraft(event.target.value)}
                   onBlur={commitIntervalDraft}
                   onKeyDown={(event) => {
@@ -788,7 +1104,7 @@ function WorkoutRecorder() {
                   className="stepper-button"
                   aria-label="Increase beep interval"
                   onClick={() => setInterval(intervalSeconds + 1)}
-                  disabled={sessionLocked || intervalSeconds >= MAX_INTERVAL_SECONDS}
+                  disabled={intervalSeconds >= MAX_INTERVAL_SECONDS}
                 >
                   <Plus aria-hidden="true" />
                 </Button>
@@ -803,7 +1119,6 @@ function WorkoutRecorder() {
                     size="sm"
                     className="preset-button"
                     aria-pressed={intervalSeconds === seconds}
-                    disabled={sessionLocked}
                     onClick={() => setInterval(seconds)}
                   >
                     {seconds === 60 ? "1 min" : `${seconds} sec`}
@@ -812,13 +1127,53 @@ function WorkoutRecorder() {
               </div>
             </div>
 
+            <div className="display-mode-row">
+              <div className="sound-copy">
+                <span className="sound-icon">
+                  <Repeat size={18} aria-hidden="true" />
+                </span>
+                <p className="sound-title">Timer display</p>
+              </div>
+              <div className="display-mode-toggle" role="group" aria-label="Timer display mode">
+                <button
+                  type="button"
+                  className={`display-mode-button ${!isRoundsMode ? "display-mode-button-active" : ""}`}
+                  aria-pressed={!isRoundsMode}
+                  onClick={() => setTimerDisplayMode("total")}
+                >
+                  Total time
+                </button>
+                <button
+                  type="button"
+                  className={`display-mode-button ${isRoundsMode ? "display-mode-button-active" : ""}`}
+                  aria-pressed={isRoundsMode}
+                  onClick={() => setTimerDisplayMode("rounds")}
+                >
+                  Rounds
+                </button>
+              </div>
+            </div>
+
+            <div className="countdown-row">
+              <div className="sound-copy">
+                <span className="sound-icon">
+                  <Timer size={18} aria-hidden="true" />
+                </span>
+                <p className="sound-title">10s start countdown</p>
+              </div>
+              <Switch
+                checked={countdownEnabled}
+                onCheckedChange={setCountdownEnabled}
+                aria-label="10-second start countdown"
+              />
+            </div>
+
             <div className="sound-row">
               <div className="sound-copy">
-                <span className="sound-icon"><Volume2 size={17} aria-hidden="true" /></span>
-                <div>
-                  <p className="sound-title">Interval beeps</p>
-                  <p className="sound-subtitle">One cue, at your set interval</p>
-                </div>
+                <span className="sound-icon">
+                  <Volume2 size={18} aria-hidden="true" />
+                </span>
+                <p className="sound-title">Cue sound</p>
               </div>
               <div className="sound-controls">
                 <Button
@@ -836,14 +1191,15 @@ function WorkoutRecorder() {
                   checked={beepsEnabled}
                   onCheckedChange={setBeepsEnabled}
                   aria-label="Interval beeps enabled"
-                  disabled={sessionLocked}
                 />
               </div>
             </div>
 
             <div className="sound-options">
               <div className="sound-choice">
-                <span className="field-label" id="cue-sound-label">BEEP SOUND</span>
+                <span className="field-label" id="cue-sound-label">
+                  SOUND
+                </span>
                 <Select
                   value={cueSound}
                   onValueChange={(value) => {
@@ -851,14 +1207,19 @@ function WorkoutRecorder() {
                       setCueSound(value as CueSound);
                     }
                   }}
-                  disabled={sessionLocked}
                 >
-                  <SelectTrigger aria-labelledby="cue-sound-label" aria-label="Beep sound" className="sound-select">
+                  <SelectTrigger
+                    aria-labelledby="cue-sound-label"
+                    aria-label="Beep sound"
+                    className="sound-select"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {CUE_SOUNDS.map((sound) => (
-                      <SelectItem key={sound.value} value={sound.value}>{sound.label}</SelectItem>
+                      <SelectItem key={sound.value} value={sound.value}>
+                        {sound.label}
+                      </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -870,7 +1231,6 @@ function WorkoutRecorder() {
                   min={0}
                   max={100}
                   step={5}
-                  disabled={sessionLocked}
                   aria-label="Cue volume"
                   onValueChange={(values) => setCueVolume((values[0] ?? 75) / 100)}
                 />
@@ -880,106 +1240,303 @@ function WorkoutRecorder() {
                   variant="ghost"
                   size="sm"
                   className="max-volume-button"
-                  disabled={sessionLocked || cueVolume === 1}
+                  disabled={cueVolume === 1}
                   onClick={() => setCueVolume(1)}
                 >
-                  Max volume
+                  Max
                 </Button>
               </div>
-            </div>
-
-            <div className="audio-note">
-              <Headphones size={16} aria-hidden="true" />
-              <span>Interval beeps are included with microphone audio.</span>
             </div>
           </section>
+        </div>
 
-          <section className="session-section" aria-labelledby="session-heading">
-            <div className="control-section-heading session-heading-row">
-              <div>
-                <p className="eyebrow"><span>03</span> CAPTURE</p>
-                <h2 id="session-heading">Session control</h2>
-              </div>
-              {cameraStream && <span className="camera-check"><Check size={14} aria-hidden="true" /> READY</span>}
+        <footer className="setup-cta-bar">
+          {cameraError && (
+            <p className="recording-error" role="alert">
+              <AlertCircle size={16} aria-hidden="true" />
+              <span>{cameraError}</span>
+            </p>
+          )}
+          {recordingError && (
+            <p className="recording-error" role="alert">
+              <AlertCircle size={16} aria-hidden="true" />
+              <span>{recordingError}</span>
+            </p>
+          )}
+
+          <Button
+            type="button"
+            size="lg"
+            className="main-action"
+            onClick={() => void handleEnableCamera()}
+            disabled={isStarting}
+          >
+            <Camera size={20} aria-hidden="true" />
+            <span>{isStarting ? "Opening camera…" : "Enable camera"}</span>
+          </Button>
+        </footer>
+      </main>
+    );
+  }
+
+  return (
+    <main className="camera-stage">
+      {isPlayingClip ? (
+        <video
+          className="camera-stage-video"
+          src={recordingUrl}
+          controls
+          playsInline
+          aria-label="Recorded workout with timer overlay"
+        />
+      ) : (
+        <canvas
+          ref={previewCanvasRef}
+          className="camera-stage-canvas"
+          role="img"
+          aria-label="Live camera preview with timer overlay"
+        />
+      )}
+
+      <video
+        ref={sourceVideoRef}
+        className="camera-source"
+        muted
+        autoPlay
+        playsInline
+        aria-hidden="true"
+        onPlaying={() => setCameraReady(true)}
+        onPause={() => setCameraReady(false)}
+      />
+
+      <header className="camera-hud-top">
+        <div className="camera-hud-left">
+          {!sessionLocked && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="hud-chip-button"
+              onClick={closeCamera}
+              aria-label="Back to setup"
+            >
+              <ArrowLeft size={16} aria-hidden="true" />
+              <span>Setup</span>
+            </Button>
+          )}
+
+          <div className="hud-status-badge" aria-live="polite">
+            <span
+              className={`status-pip ${
+                phase === "recording" || phase === "countdown"
+                  ? "status-pip-live"
+                  : cameraReady
+                    ? "status-pip-ready"
+                    : ""
+              }`}
+            />
+            <span>
+              {phase === "recording" || phase === "countdown"
+                ? "REC"
+                : phase === "paused"
+                  ? "PAUSED"
+                  : phase === "complete"
+                    ? "DONE"
+                    : `${intervalSeconds}S · ${isRoundsMode ? "ROUNDS" : "TOTAL"}`}
+            </span>
+          </div>
+        </div>
+
+        {!isPlayingClip && (
+          <div className="camera-hud-actions">
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon"
+              className="hud-icon-button"
+              onClick={() => void handleFlipCamera()}
+              disabled={sessionLocked || isStarting}
+              aria-label="Flip camera"
+              title="Flip camera"
+            >
+              <FlipHorizontal size={18} aria-hidden="true" />
+            </Button>
+          </div>
+        )}
+      </header>
+
+      <footer className="camera-hud-bottom">
+        {!isPlayingClip && (
+          <section className="camera-hud-timer" aria-live="off">
+            <div className="hud-timer-meta">
+              <span className="preview-overlay-label">{hudTimerLabel}</span>
+              {phase === "recording" && (isRoundsMode || beepsEnabled) && (
+                <span className="hud-next-cue">
+                  {isRoundsMode
+                    ? `TOTAL ${formatElapsedTime(elapsedMilliseconds)}`
+                    : `NEXT ${formatElapsedTime(nextBeepIn)}`}
+                </span>
+              )}
             </div>
+            <div className="hud-timer-clock">{formatElapsedTime(hudTimerClockMs)}</div>
+          </section>
+        )}
 
-            {recordingError && (
-              <p className="recording-error" role="alert"><AlertCircle size={16} aria-hidden="true" />{recordingError}</p>
-            )}
-
-            {phase === "ready" && !cameraStream && (
-              <Button
+        {!isPlayingClip && (
+          <div className="hud-zoom-group" role="group" aria-label="Camera zoom">
+            {ZOOM_OPTIONS.map((option) => (
+              <button
+                key={option.value}
                 type="button"
-                size="lg"
-                className="main-action"
-                onClick={() => void handleStart()}
-                disabled={isStarting || (Boolean(cameraStream) && !cameraReady)}
+                className={`hud-zoom-button ${zoomLevel === option.value ? "hud-zoom-button-active" : ""}`}
+                onClick={() => setZoomLevel(option.value)}
+                aria-pressed={zoomLevel === option.value}
+                aria-label={option.ariaLabel}
               >
-                <span className="action-icon"><Camera size={20} aria-hidden="true" /></span>
-                <span>{isStarting ? "Opening camera…" : actionLabel}</span>
-              </Button>
-            )}
+                {option.label}
+              </button>
+            ))}
+          </div>
+        )}
 
-            {(phase === "recording" || phase === "paused") && (
-              <div className="active-actions">
-                <Button
-                  type="button"
-                  size="lg"
-                  className="main-action"
-                  onClick={phase === "recording" ? handlePause : handleResume}
-                >
-                  {phase === "recording" ? <Pause size={19} aria-hidden="true" /> : <Play size={19} aria-hidden="true" />}
-                  {phase === "recording" ? "Pause" : "Resume"}
-                </Button>
+        {cameraError && !sessionLocked && (
+          <div className="hud-alert" role="alert">
+            <AlertCircle size={16} aria-hidden="true" />
+            <span>{cameraError}</span>
+          </div>
+        )}
+        {recordingError && (
+          <div className="hud-alert" role="alert">
+            <AlertCircle size={16} aria-hidden="true" />
+            <span>{recordingError}</span>
+          </div>
+        )}
+
+        {phase === "ready" && (
+          <div className="hud-shutter-row">
+            <Button
+              type="button"
+              variant="destructive"
+              size="icon"
+              className="camera-shutter-button"
+              aria-label="Start recording"
+              title="Start recording"
+              disabled={isStarting || !cameraReady}
+              onClick={() => void handleStart()}
+            >
+              <Circle aria-hidden="true" />
+            </Button>
+          </div>
+        )}
+
+        {phase === "countdown" && (
+          <div className="hud-shutter-row">
+            <Button
+              type="button"
+              variant="destructive"
+              size="icon"
+              className="camera-shutter-button"
+              aria-label="Stop recording"
+              title="Stop recording"
+              onClick={handleFinish}
+            >
+              <Square aria-hidden="true" />
+            </Button>
+          </div>
+        )}
+
+        {(phase === "recording" || phase === "paused") && (
+          <div className="hud-active-row">
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              className="hud-pause-button"
+              onClick={phase === "recording" ? handlePause : handleResume}
+            >
+              {phase === "recording" ? (
+                <Pause size={19} aria-hidden="true" />
+              ) : (
+                <Play size={19} aria-hidden="true" />
+              )}
+              <span>{phase === "recording" ? "Pause" : "Resume"}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="icon"
+              className="camera-shutter-button"
+              aria-label="Stop recording"
+              title="Stop recording"
+              onClick={handleFinish}
+            >
+              <Square aria-hidden="true" />
+            </Button>
+          </div>
+        )}
+
+        {phase === "finishing" && (
+          <div className="hud-shutter-row">
+            <Button type="button" size="lg" className="main-action" disabled>
+              Saving clip…
+            </Button>
+          </div>
+        )}
+
+        {phase === "complete" && (
+          <div className="hud-complete-sheet">
+            <div className="clip-ready-copy">
+              <span className="clip-ready-icon">
+                <Check size={16} aria-hidden="true" />
+              </span>
+              <div>
+                <p className="clip-ready-title">Clip ready</p>
+                <p className="clip-ready-subtitle">{formatElapsedTime(elapsedMilliseconds)}</p>
               </div>
-            )}
-
-            {phase === "finishing" && (
-              <Button type="button" size="lg" className="main-action" disabled>
-                Saving clip…
-              </Button>
-            )}
-
-            {phase === "complete" && (
-              <div className="clip-actions">
-                <div className="clip-ready-copy">
-                  <span className="clip-ready-icon"><Check size={16} aria-hidden="true" /></span>
-                  <div>
-                    <p className="clip-ready-title">Workout clip ready</p>
-                    <p className="clip-ready-subtitle">{formatElapsedTime(elapsedMilliseconds)} · timer + cues included</p>
-                  </div>
-                </div>
-                {recordingUrl && (
+            </div>
+            <div className="hud-complete-actions">
+              {recordingUrl &&
+                (androidBridge?.saveVideo ? (
+                  <Button
+                    type="button"
+                    size="lg"
+                    className="download-action"
+                    disabled={isSavingToAndroid || savedToAndroid}
+                    onClick={() => void handleSaveToAndroid()}
+                  >
+                    {savedToAndroid ? (
+                      <Check size={18} aria-hidden="true" />
+                    ) : (
+                      <Download size={18} aria-hidden="true" />
+                    )}
+                    <span>
+                      {savedToAndroid
+                        ? "Saved to Movies"
+                        : isSavingToAndroid
+                          ? "Saving…"
+                          : "Save to device"}
+                    </span>
+                  </Button>
+                ) : (
                   <Button asChild type="button" size="lg" className="download-action">
                     <a href={recordingUrl} download={recordingName}>
                       <Download size={18} aria-hidden="true" />
                       Save to device
                     </a>
                   </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="new-recording-action"
-                  onClick={handleNewRecording}
-                >
-                  <RotateCcw size={16} aria-hidden="true" />
-                  New recording
-                </Button>
-              </div>
-            )}
-
-            <p className="capture-footnote">
-              <span className="footnote-mark" />
-              Video, microphone, and cues stay on this device. Nothing is uploaded.
-            </p>
-          </section>
-        </aside>
-      </div>
-
-      <footer className="app-footer">
-        <span>emomcam <span className="footer-divider">/</span> TRAINING CAPTURE</span>
-        <span>YOUR WORKOUT. YOUR CAMERA.</span>
+                ))}
+              <Button
+                type="button"
+                variant="secondary"
+                className="new-recording-action"
+                onClick={handleNewRecording}
+              >
+                <RotateCcw size={16} aria-hidden="true" />
+                New recording
+              </Button>
+            </div>
+          </div>
+        )}
       </footer>
     </main>
   );

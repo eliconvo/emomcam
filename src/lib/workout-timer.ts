@@ -3,11 +3,17 @@ export const MAX_INTERVAL_SECONDS = 3_600;
 export const COUNTDOWN_DURATION_SECONDS = 10;
 export const SUGGESTED_INTERVALS_SECONDS = [15, 20, 30, 60] as const;
 
+export type TimerDisplayMode = "total" | "rounds";
+
 export function getCountdownRemainingSeconds(
   elapsedMilliseconds: number,
   durationSeconds = COUNTDOWN_DURATION_SECONDS,
 ): number {
-  if (!Number.isFinite(elapsedMilliseconds) || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+  if (
+    !Number.isFinite(elapsedMilliseconds) ||
+    !Number.isFinite(durationSeconds) ||
+    durationSeconds <= 0
+  ) {
     return 0;
   }
 
@@ -16,11 +22,19 @@ export function getCountdownRemainingSeconds(
 }
 
 export function getBeepIndex(elapsedMilliseconds: number, intervalSeconds: number): number {
-  if (!Number.isFinite(elapsedMilliseconds) || !Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
+  if (
+    !Number.isFinite(elapsedMilliseconds) ||
+    !Number.isFinite(intervalSeconds) ||
+    intervalSeconds <= 0
+  ) {
     return 0;
   }
 
   return Math.floor(Math.max(0, elapsedMilliseconds) / (intervalSeconds * 1_000));
+}
+
+export function getRoundNumber(elapsedMilliseconds: number, intervalSeconds: number): number {
+  return getBeepIndex(elapsedMilliseconds, intervalSeconds) + 1;
 }
 
 export function getMillisecondsUntilNextBeep(
@@ -32,6 +46,13 @@ export function getMillisecondsUntilNextBeep(
   const intervalMilliseconds = intervalSeconds * 1_000;
   const elapsedWithinInterval = Math.max(0, elapsedMilliseconds) % intervalMilliseconds;
   return intervalMilliseconds - elapsedWithinInterval;
+}
+
+export function getRoundRemainingMilliseconds(
+  elapsedMilliseconds: number,
+  intervalSeconds: number,
+): number {
+  return getMillisecondsUntilNextBeep(elapsedMilliseconds, intervalSeconds);
 }
 
 export function formatElapsedTime(milliseconds: number): string {
