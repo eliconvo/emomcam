@@ -1,3 +1,4 @@
+import { AndroidWideFeed, canUseNativeWide, NATIVE_WIDE } from "@/lib/android-wide";
 import { PWAInstallButton } from "@/components/PWAInstallButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -257,6 +258,7 @@ export function WorkoutRecorder() {
     currentZoom: null,
   });
 
+  const wideFeed = useRef<AndroidWideFeed | null>(null);
   const sourceVideoRef = useRef<HTMLVideoElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
@@ -503,6 +505,12 @@ export function WorkoutRecorder() {
         }
       }
 
+      if (wideFeed.current) {
+        await wideFeed.current.stop();
+        wideFeed.current = null;
+        setZoomLevel(1);
+      }
+
       const requestStream = async (
         targetFacing: "environment" | "user",
         targetDeviceId?: string,
@@ -587,6 +595,28 @@ export function WorkoutRecorder() {
       };
 
       try {
+        if (explicitDeviceId === NATIVE_WIDE) {
+          const feed = new AndroidWideFeed();
+          wideFeed.current = feed;
+          await feed.start(() => {
+            if (wideFeed.current !== feed) return;
+            setCameraReady(false);
+            setCameraError("Wide camera interrupted. Switch back to 1×.");
+          });
+          // The recorder already captures the composited canvas. Keep its original
+          // microphone stream, and draw native frames in place of the video tag.
+          const audio = new MediaStream(liveAudioTracks);
+          cameraStreamRef.current = audio;
+          setCameraStream(audio);
+          activeCameraDeviceIdRef.current = NATIVE_WIDE;
+          setActiveCameraDeviceId(NATIVE_WIDE);
+          setCameraCapabilities({
+            width: feed.image!.naturalWidth, height: feed.image!.naturalHeight,
+            minZoom: null, maxZoom: null, currentZoom: null,
+          });
+          setCameraReady(true);
+          return true;
+        }
         let nextStream = await acquireWithRetry(facing, explicitDeviceId);
 
         if (canReuseAudio && nextStream.getAudioTracks().length === 0) {
@@ -621,14 +651,18 @@ export function WorkoutRecorder() {
         }
         return !explicitDeviceId || !settingsDeviceId || settingsDeviceId === explicitDeviceId;
       } catch (error) {
-        if (explicitDeviceId && previousStream) {
+        if (explicitDeviceId === NATIVE_WIDE) {
+          await wideFeed.current?.stop();
+          wideFeed.current = null;
+        }
+        if ((explicitDeviceId || previousDeviceId === NATIVE_WIDE) && previousStream) {
           setLensSwitchError(
             "That rear lens could not be opened. Restored your previous lens.",
           );
           try {
             let fallbackStream = await acquireWithRetry(
               previousFacing,
-              previousDeviceId && previousDeviceId !== explicitDeviceId
+              previousDeviceId && previousDeviceId !== NATIVE_WIDE && previousDeviceId !== explicitDeviceId
                 ? previousDeviceId
                 : undefined,
             );
@@ -647,7 +681,7 @@ export function WorkoutRecorder() {
               (typeof fallbackTrack?.getSettings === "function"
                 ? (fallbackTrack.getSettings().deviceId ?? null)
                 : null) ||
-              previousDeviceId ||
+              (previousDeviceId === NATIVE_WIDE ? null : previousDeviceId) ||
               null;
             activeCameraDeviceIdRef.current = fallbackId;
             setActiveCameraDeviceId(fallbackId);
@@ -681,6 +715,9 @@ export function WorkoutRecorder() {
   const closeCamera = useCallback(() => {
     if (sessionLocked) return;
     releaseRecordingUrl();
+    void wideFeed.current?.stop();
+    wideFeed.current = null;
+    setZoomLevel(1);
     cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
     cameraStreamRef.current = null;
     activeCameraDeviceIdRef.current = null;
@@ -699,7 +736,7 @@ export function WorkoutRecorder() {
 
   useEffect(() => {
     const video = sourceVideoRef.current;
-    if (!video || !cameraStream) return;
+    if (!video || !cameraStream || wideFeed.current) return;
 
     video.srcObject = cameraStream;
     void video
@@ -782,7 +819,13 @@ export function WorkoutRecorder() {
       context.fillStyle = cameraFill;
       context.fillRect(0, 0, width, height);
 
-      if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
+      const wide = wideFeed.current?.image;
+      if (wide) {
+        const rect = computePortraitZoomDrawRect(
+          width, height, wide.naturalWidth, wide.naturalHeight, 0.5,
+        );
+        context.drawImage(wide, rect.drawX, rect.drawY, rect.drawnWidth, rect.drawnHeight);
+      } else if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
         const { drawX, drawY, drawnWidth, drawnHeight } = computePortraitZoomDrawRect(
           width,
           height,
@@ -962,6 +1005,8 @@ export function WorkoutRecorder() {
   useEffect(
     () => () => {
       releaseWakeLock();
+      void wideFeed.current?.stop();
+      wideFeed.current = null;
       cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
       captureVideoTrackRef.current?.stop();
       cleanupRecordingAudio();
@@ -1327,6 +1372,46 @@ export function WorkoutRecorder() {
       : null;
     const canZoomWide = cameraFacing === "environment" &&
       cameraCapabilities.minZoom !== null && cameraCapabilities.minZoom <= 0.7;
+    if (activeId === NATIVE_WIDE) {
+      if (nextZoom === 0.5 && wideFeed.current?.image) return;
+      if (sessionLocked) {
+        setLensSwitchError("Finish recording before switching the ultra-wide camera.");
+        return;
+      }
+      setIsStarting(true);
+      try {
+        if (await openCamera("environment", targetLensId ?? undefined)) {
+          setZoomLevel(nextZoom === 0.5 ? 1 : nextZoom);
+        }
+      } finally {
+        setIsStarting(false);
+      }
+      return;
+    }
+    if (nextZoom === 0.5 && cameraFacing === "environment" && !sessionLocked &&
+        canUseNativeWide() && !targetLensId) {
+      setIsStarting(true);
+      try {
+        // WebView sometimes advertises zoom but silently ignores values below 1.
+        const track = cameraStreamRef.current?.getVideoTracks()[0];
+        if (canZoomWide && track && typeof track.applyConstraints === "function") {
+          const actual = await applyCameraZoom(track, Math.max(0.5, cameraCapabilities.minZoom ?? 0.5));
+          if (actual !== null && actual > 0 && actual <= 0.7) {
+            setZoomLevel(0.5);
+            return;
+          }
+        }
+        if (await openCamera("environment", NATIVE_WIDE)) {
+          setZoomLevel(0.5);
+        } else {
+          setZoomLevel(1);
+          setLensSwitchError("Android couldn’t open an ultra-wide camera. Try selecting a rear lens in Lenses.");
+        }
+      } finally {
+        setIsStarting(false);
+      }
+      return;
+    }
     if (nextZoom === 0.5 && !canZoomWide &&
         (!targetLensId || (sessionLocked && targetLensId !== activeId))) {
       setLensSwitchError(
@@ -1363,7 +1448,7 @@ export function WorkoutRecorder() {
     setIsStarting(true);
     setSwitchingLensId(deviceId);
     try {
-      await openCamera("environment", deviceId);
+      if (await openCamera("environment", deviceId)) setZoomLevel(1);
     } finally {
       setSwitchingLensId(null);
       setIsStarting(false);
@@ -1398,6 +1483,7 @@ export function WorkoutRecorder() {
   };
 
   const handleResetLensMap = () => {
+    if (wideFeed.current) void openCamera("environment");
     clearLensPresetMap();
     setLensPresetMap({});
     setZoomLevel(1);
@@ -1418,6 +1504,7 @@ export function WorkoutRecorder() {
 
   const isPlayingClip = phase === "complete" && recordingUrl !== null;
   const hasOpticalWide =
+    canUseNativeWide() ||
     (cameraCapabilities.minZoom !== null && cameraCapabilities.minZoom <= 0.7) ||
     rearLenses.some((lens) => lens.isLikelyUltraWide);
   const showWideLensPrompt =
@@ -1816,7 +1903,7 @@ export function WorkoutRecorder() {
         playsInline
         aria-hidden="true"
         onPlaying={() => setCameraReady(true)}
-        onPause={() => setCameraReady(false)}
+        onPause={() => { if (!wideFeed.current) setCameraReady(false); }}
       />
 
       <header className="camera-hud-top">
@@ -1828,6 +1915,7 @@ export function WorkoutRecorder() {
                 variant="secondary"
                 size="sm"
                 className="hud-chip-button"
+                disabled={isStarting}
                 onClick={closeCamera}
                 aria-label="Back to setup"
               >
@@ -1881,6 +1969,7 @@ export function WorkoutRecorder() {
                   }
                   setLensPickerOpen((open) => !open);
                 }}
+                disabled={isStarting}
                 aria-expanded={lensPickerOpen}
                 aria-label="Camera lenses"
               >

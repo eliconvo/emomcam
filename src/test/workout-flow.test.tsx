@@ -1,3 +1,4 @@
+import * as nativeWide from "@/lib/android-wide";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -84,6 +85,50 @@ describe("Workout setup and full-screen camera flow", () => {
     fireEvent.click(zoomThree);
     expect(zoomThree).toHaveAttribute("aria-pressed", "true");
     expect(zoomOne).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it.each([true, false])("uses native wide frames or recovers the rear camera (available=%s)", async (available) => {
+    vi.spyOn(nativeWide, "canUseNativeWide").mockReturnValue(true);
+    const stop = vi.spyOn(nativeWide.AndroidWideFeed.prototype, "stop").mockResolvedValue();
+    const start = vi.spyOn(nativeWide.AndroidWideFeed.prototype, "start")
+      .mockImplementation(async function (this: nativeWide.AndroidWideFeed) {
+        if (!available) throw new Error("No rear ultra-wide camera");
+        this.image = new Image();
+      });
+    const mic = { stop: vi.fn() };
+    const track = {
+      stop: vi.fn(), getCapabilities: () => ({ zoom: { min: 0.5, max: 3 } }),
+      getSettings: () => ({ deviceId: "rear", zoom: 1 }), applyConstraints: vi.fn(),
+    };
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockResolvedValue({
+      getTracks: () => [mic, track], getAudioTracks: () => [mic], getVideoTracks: () => [track],
+    } as unknown as MediaStream);
+    vi.stubGlobal("MediaStream", class {
+      constructor(public tracks: unknown[]) {}
+      getVideoTracks() { return []; }
+      getAudioTracks() { return this.tracks; }
+      getTracks() { return this.tracks; }
+    });
+    try {
+      const Component = Route.options.component as React.ComponentType;
+      const view = render(<Component />);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Enable camera/i })); });
+      const wide = screen.getByRole("button", { name: "0.5x wide framing" });
+      await act(async () => { fireEvent.click(wide); });
+      expect(start).toHaveBeenCalledOnce();
+      expect(wide).toHaveAttribute("aria-pressed", String(available));
+      if (available) {
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "1x normal framing" })); });
+      } else {
+        expect(screen.getByText(/Android couldn’t open/)).toBeInTheDocument();
+      }
+      expect(stop).toHaveBeenCalledOnce();
+      expect(mic.stop).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "1x normal framing" })).toHaveAttribute("aria-pressed", "true");
+      view.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps 1x selected when the browser exposes no 0.5x camera", async () => {
