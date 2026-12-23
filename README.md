@@ -1,26 +1,37 @@
-# Emomcam
+# EMOMCam
 
-an android workout app that will record video using the phone's native camera, with a timer that can be customized to beep at intervals (say every minute on the minute, for instance, as configured by the user). The timer will be overlaid on the video, and the beeping will not interfere with the video and sound recording.
+Record a workout with a timer built into the video. The timer stays inside the vertical 9:16 frame, so you can share a set without adding a stopwatch in a video editor.
 
-This project was built with [Lovable](https://lovable.dev).
+## Record a ten-minute EMOM
 
-**Live app**: https://emomcam.lovable.app
+1. Allow camera and microphone access. Position the phone vertically and check the preview.
+2. Choose interval mode. Set the interval to **60 seconds** and the workout to **10 rounds** for an every-minute-on-the-minute session.
+3. Test the beep and enable the countdown if you need time to get into position.
+4. Start recording. When you finish, review the clip and select **Save to device**.
 
-## Build with Lovable
+**Android camera limitation** — The 0.5× ultra-wide option may have no effect on some phones. Check the framing at 1× before starting a set.
 
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/604ec02d-6735-4b85-b414-09b52fba4c53).
+## Run locally
 
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
-
-## Development
-
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+Install Node.js and npm, then run these commands.
 
 ```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
+git clone https://github.com/eliconvo/emomcam.git
+cd emomcam
+npm ci
 npm run dev
 ```
+
+Open http://localhost:3000 on the development machine. For phone testing, use an HTTPS URL so the browser can request camera and microphone access.
+
+## Build and test
+
+- Run `npm test` for the Vitest suite and `npm run lint` for ESLint.
+- Run `npm run build` followed by `npm run preview` to check the production web build.
+- For Android, install Android Studio, run `npm run android:build` to build and sync the web assets with Capacitor, then run `npm run android:open`. Build the APK in Android Studio.
+
+Before a long session, save a short test clip and play it back. Check the timer position, interval sound and microphone audio in the saved file.
+
+## Deploy on Vercel
+
+Import the repository using the **Vite** preset. Leave the root at the repository top level, build with `npm run build` and publish `dist`. Recording runs on the device and requires no Firebase project or separate backend.
