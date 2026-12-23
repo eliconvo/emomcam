@@ -1,11 +1,8 @@
 package com.emomcam.app;
 
-import android.Manifest;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
-import android.content.pm.PackageManager;
-import android.graphics.Color;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.media.MediaScannerConnection;
@@ -16,51 +13,39 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Range;
-import android.view.View;
-import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
-import android.widget.FrameLayout;
-import androidx.camera.core.Camera;
-import androidx.camera.core.CameraSelector;
-import androidx.camera.core.Preview;
-import androidx.camera.core.ZoomState;
-import androidx.camera.lifecycle.ProcessCameraProvider;
-import androidx.camera.video.FallbackStrategy;
-import androidx.camera.video.MediaStoreOutputOptions;
-import androidx.camera.video.PendingRecording;
-import androidx.camera.video.Quality;
-import androidx.camera.video.QualitySelector;
-import androidx.camera.video.Recorder;
-import androidx.camera.video.Recording;
-import androidx.camera.video.VideoCapture;
-import androidx.camera.video.VideoRecordEvent;
-import androidx.camera.view.PreviewView;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
-import com.google.common.util.concurrent.ListenableFuture;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
 
-    private static final int CAMERA_PERMISSION_REQUEST_CODE = 4201;
+    private static class PendingVideoUpload {
+        final File tempFile;
+        final String mimeType;
+        final String fileName;
 
-    private PreviewView nativePreviewView;
-    private ProcessCameraProvider cameraProvider;
-    private Camera activeCamera;
-    private VideoCapture<Recorder> videoCapture;
-    private Recording activeRecording;
-    private float requestedZoomRatio = 1.0f;
+        PendingVideoUpload(File tempFile, String mimeType, String fileName) {
+            this.tempFile = tempFile;
+            this.mimeType = mimeType;
+            this.fileName = fileName;
+        }
+    }
+
+    private final Map<String, PendingVideoUpload> pendingVideoUploads = new HashMap<>();
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -77,31 +62,12 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
-        stopCameraResources();
+        for (PendingVideoUpload pending : pendingVideoUploads.values()) {
+            //noinspection ResultOfMethodCallIgnored
+            pending.tempFile.delete();
+        }
+        pendingVideoUploads.clear();
         super.onDestroy();
-    }
-
-    private void stopCameraResources() {
-        if (activeRecording != null) {
-            activeRecording.stop();
-            activeRecording = null;
-        }
-        if (cameraProvider != null) {
-            cameraProvider.unbindAll();
-        }
-        activeCamera = null;
-        videoCapture = null;
-        if (nativePreviewView != null) {
-            ViewGroup parent = (ViewGroup) nativePreviewView.getParent();
-            if (parent != null) {
-                parent.removeView(nativePreviewView);
-            }
-            nativePreviewView = null;
-        }
-        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-        if (webView != null) {
-            webView.setBackgroundColor(Color.BLACK);
-        }
     }
 
     private static class RearCameraSpec {
@@ -118,7 +84,122 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private String writeTempFileToGallery(File sourceFile, String safeMime, String safeName)
+        throws IOException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Video.Media.DISPLAY_NAME, safeName);
+            values.put(MediaStore.Video.Media.MIME_TYPE, safeMime);
+            values.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/emomcam");
+            values.put(MediaStore.Video.Media.IS_PENDING, 1);
+
+            ContentResolver resolver = getContentResolver();
+            Uri collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            Uri itemUri = resolver.insert(collection, values);
+            if (itemUri == null) {
+                return "error:Could not create MediaStore entry";
+            }
+            byte[] buffer = new byte[64 * 1024];
+            try (FileInputStream in = new FileInputStream(sourceFile);
+                 OutputStream out = resolver.openOutputStream(itemUri)) {
+                if (out == null) {
+                    return "error:Could not open output stream";
+                }
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, read);
+                }
+            }
+            values.clear();
+            values.put(MediaStore.Video.Media.IS_PENDING, 0);
+            resolver.update(itemUri, values, null, null);
+            return "ok";
+        } else {
+            File moviesDir = new File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                "emomcam"
+            );
+            if (!moviesDir.exists() && !moviesDir.mkdirs()) {
+                return "error:Could not create Movies/emomcam directory";
+            }
+            File outFile = new File(moviesDir, safeName);
+            byte[] buffer = new byte[64 * 1024];
+            try (FileInputStream in = new FileInputStream(sourceFile);
+                 FileOutputStream out = new FileOutputStream(outFile)) {
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, read);
+                }
+            }
+            MediaScannerConnection.scanFile(
+                MainActivity.this,
+                new String[] { outFile.getAbsolutePath() },
+                new String[] { safeMime },
+                null
+            );
+            return "ok";
+        }
+    }
+
     private class EmomcamBridge {
+
+        @JavascriptInterface
+        public String beginVideoSave(String mimeType, String fileName) {
+            try {
+                String safeMime =
+                    (mimeType != null && !mimeType.isEmpty()) ? mimeType : "video/mp4";
+                String safeName =
+                    (fileName != null && !fileName.isEmpty()) ? fileName : "emomcam-workout.mp4";
+                File tempFile = File.createTempFile("emomcam-upload-", ".tmp", getCacheDir());
+                String uploadId = UUID.randomUUID().toString();
+                pendingVideoUploads.put(uploadId, new PendingVideoUpload(tempFile, safeMime, safeName));
+                return uploadId;
+            } catch (Exception e) {
+                return "error:" + (e.getMessage() != null ? e.getMessage() : "Unable to start upload");
+            }
+        }
+
+        @JavascriptInterface
+        public String appendVideoChunk(String uploadId, String base64Chunk) {
+            PendingVideoUpload pending = pendingVideoUploads.get(uploadId);
+            if (pending == null) {
+                return "error:Unknown upload session";
+            }
+            try {
+                byte[] chunkBytes = Base64.decode(base64Chunk, Base64.DEFAULT);
+                try (FileOutputStream out = new FileOutputStream(pending.tempFile, true)) {
+                    out.write(chunkBytes);
+                }
+                return "ok";
+            } catch (Exception e) {
+                return "error:" + (e.getMessage() != null ? e.getMessage() : "Chunk write failed");
+            }
+        }
+
+        @JavascriptInterface
+        public String finishVideoSave(String uploadId) {
+            PendingVideoUpload pending = pendingVideoUploads.remove(uploadId);
+            if (pending == null) {
+                return "error:Unknown upload session";
+            }
+            try {
+                return writeTempFileToGallery(pending.tempFile, pending.mimeType, pending.fileName);
+            } catch (Exception e) {
+                return "error:" + (e.getMessage() != null ? e.getMessage() : "Save failed");
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                pending.tempFile.delete();
+            }
+        }
+
+        @JavascriptInterface
+        public void cancelVideoSave(String uploadId) {
+            PendingVideoUpload pending = pendingVideoUploads.remove(uploadId);
+            if (pending != null) {
+                //noinspection ResultOfMethodCallIgnored
+                pending.tempFile.delete();
+            }
+        }
 
         @JavascriptInterface
         public String saveVideo(String base64Data, String mimeType, String fileName) {
@@ -130,58 +211,18 @@ public class MainActivity extends BridgeActivity {
                 }
                 byte[] bytes = Base64.decode(cleanBase64, Base64.DEFAULT);
                 String safeMime =
-                    (mimeType != null && !mimeType.isEmpty()) ? mimeType : "video/webm";
+                    (mimeType != null && !mimeType.isEmpty()) ? mimeType : "video/mp4";
                 String safeName =
-                    (fileName != null && !fileName.isEmpty()) ? fileName : "emomcam-workout.webm";
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ContentValues values = new ContentValues();
-                    values.put(MediaStore.Video.Media.DISPLAY_NAME, safeName);
-                    values.put(MediaStore.Video.Media.MIME_TYPE, safeMime);
-                    values.put(
-                        MediaStore.Video.Media.RELATIVE_PATH,
-                        Environment.DIRECTORY_MOVIES + "/emomcam"
-                    );
-                    values.put(MediaStore.Video.Media.IS_PENDING, 1);
-
-                    ContentResolver resolver = getContentResolver();
-                    Uri collection =
-                        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                    Uri itemUri = resolver.insert(collection, values);
-                    if (itemUri == null) {
-                        return "error:Could not create MediaStore entry";
-                    }
-                    try (OutputStream out = resolver.openOutputStream(itemUri)) {
-                        if (out == null) {
-                            return "error:Could not open output stream";
-                        }
-                        out.write(bytes);
-                    }
-                    values.clear();
-                    values.put(MediaStore.Video.Media.IS_PENDING, 0);
-                    resolver.update(itemUri, values, null, null);
-                    return "ok";
-                } else {
-                    File moviesDir = new File(
-                        Environment.getExternalStoragePublicDirectory(
-                            Environment.DIRECTORY_MOVIES
-                        ),
-                        "emomcam"
-                    );
-                    if (!moviesDir.exists() && !moviesDir.mkdirs()) {
-                        return "error:Could not create Movies/emomcam directory";
-                    }
-                    File outFile = new File(moviesDir, safeName);
-                    try (FileOutputStream out = new FileOutputStream(outFile)) {
-                        out.write(bytes);
-                    }
-                    MediaScannerConnection.scanFile(
-                        MainActivity.this,
-                        new String[] { outFile.getAbsolutePath() },
-                        new String[] { safeMime },
-                        null
-                    );
-                    return "ok";
+                    (fileName != null && !fileName.isEmpty()) ? fileName : "emomcam-workout.mp4";
+                File tempFile = File.createTempFile("emomcam-direct-", ".tmp", getCacheDir());
+                try (FileOutputStream out = new FileOutputStream(tempFile)) {
+                    out.write(bytes);
+                }
+                try {
+                    return writeTempFileToGallery(tempFile, safeMime, safeName);
+                } finally {
+                    //noinspection ResultOfMethodCallIgnored
+                    tempFile.delete();
                 }
             } catch (Exception e) {
                 return "error:" + (e.getMessage() != null ? e.getMessage() : "Save failed");
@@ -268,191 +309,5 @@ public class MainActivity extends BridgeActivity {
             }
             return results.toString();
         }
-
-        @JavascriptInterface
-        public String startNativeCamera(final String facing) {
-            boolean hasCamera =
-                ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED;
-            boolean hasAudio =
-                ContextCompat.checkSelfPermission(
-                    MainActivity.this,
-                    Manifest.permission.RECORD_AUDIO
-                ) ==
-                PackageManager.PERMISSION_GRANTED;
-
-            if (!hasCamera || !hasAudio) {
-                ActivityCompat.requestPermissions(
-                    MainActivity.this,
-                    new String[] { Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO },
-                    CAMERA_PERMISSION_REQUEST_CODE
-                );
-                return "permission-requested";
-            }
-
-            runOnUiThread(() -> bindNativeCamera("user".equals(facing)));
-            return "ok";
-        }
-
-        @JavascriptInterface
-        public void setNativeZoom(final float zoomRatio) {
-            requestedZoomRatio = Math.max(0.5f, zoomRatio);
-            runOnUiThread(() -> {
-                if (activeCamera == null) return;
-                ZoomState zoomState = activeCamera.getCameraInfo().getZoomState().getValue();
-                float minZoom = zoomState != null ? zoomState.getMinZoomRatio() : 1.0f;
-                float maxZoom = zoomState != null ? zoomState.getMaxZoomRatio() : 1.0f;
-                float clamped = Math.min(maxZoom, Math.max(minZoom, requestedZoomRatio));
-                activeCamera.getCameraControl().setZoomRatio(clamped);
-            });
-        }
-
-        @JavascriptInterface
-        public void stopNativeCamera() {
-            runOnUiThread(MainActivity.this::stopCameraResources);
-        }
-
-        @JavascriptInterface
-        public String startNativeRecording() {
-            if (videoCapture == null) {
-                return "error:Native camera is not active";
-            }
-            if (activeRecording != null) {
-                return "error:Recording is already active";
-            }
-
-            String fileName = "emomcam-" + System.currentTimeMillis() + ".mp4";
-            ContentValues contentValues = new ContentValues();
-            contentValues.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
-            contentValues.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                contentValues.put(
-                    MediaStore.Video.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_MOVIES + "/emomcam"
-                );
-            }
-
-            MediaStoreOutputOptions outputOptions = new MediaStoreOutputOptions.Builder(
-                getContentResolver(),
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            )
-                .setContentValues(contentValues)
-                .build();
-
-            PendingRecording pending = videoCapture
-                .getOutput()
-                .prepareRecording(MainActivity.this, outputOptions);
-
-            if (
-                ContextCompat.checkSelfPermission(
-                    MainActivity.this,
-                    Manifest.permission.RECORD_AUDIO
-                ) ==
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                pending = pending.withAudioEnabled();
-            }
-
-            activeRecording = pending.start(
-                ContextCompat.getMainExecutor(MainActivity.this),
-                event -> {
-                    if (event instanceof VideoRecordEvent.Finalize) {
-                        activeRecording = null;
-                    }
-                }
-            );
-            return "ok";
-        }
-
-        @JavascriptInterface
-        public void pauseNativeRecording() {
-            if (activeRecording != null) {
-                activeRecording.pause();
-            }
-        }
-
-        @JavascriptInterface
-        public void resumeNativeRecording() {
-            if (activeRecording != null) {
-                activeRecording.resume();
-            }
-        }
-
-        @JavascriptInterface
-        public void stopNativeRecording() {
-            if (activeRecording != null) {
-                activeRecording.stop();
-                activeRecording = null;
-            }
-        }
-    }
-
-    private void bindNativeCamera(boolean useFrontCamera) {
-        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-        if (webView == null) return;
-
-        ViewGroup parent = (ViewGroup) webView.getParent();
-        if (parent == null) return;
-
-        if (nativePreviewView == null) {
-            nativePreviewView = new PreviewView(this);
-            nativePreviewView.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
-            nativePreviewView.setScaleType(PreviewView.ScaleType.FILL_CENTER);
-            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            );
-            int webIndex = parent.indexOfChild(webView);
-            parent.addView(nativePreviewView, Math.max(0, webIndex), params);
-        }
-        webView.setBackgroundColor(Color.TRANSPARENT);
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-
-        ListenableFuture<ProcessCameraProvider> providerFuture =
-            ProcessCameraProvider.getInstance(this);
-        providerFuture.addListener(
-            () -> {
-                try {
-                    cameraProvider = providerFuture.get();
-                    cameraProvider.unbindAll();
-
-                    Preview preview = new Preview.Builder().build();
-                    preview.setSurfaceProvider(nativePreviewView.getSurfaceProvider());
-
-                    QualitySelector qualitySelector = QualitySelector.fromOrderedList(
-                        Arrays.asList(Quality.UHD, Quality.FHD, Quality.HD),
-                        FallbackStrategy.higherQualityOrLowerThan(Quality.FHD)
-                    );
-                    Recorder recorder = new Recorder.Builder()
-                        .setQualitySelector(qualitySelector)
-                        .build();
-                    videoCapture = VideoCapture.withOutput(recorder);
-
-                    CameraSelector selector = useFrontCamera
-                        ? CameraSelector.DEFAULT_FRONT_CAMERA
-                        : CameraSelector.DEFAULT_BACK_CAMERA;
-
-                    activeCamera = cameraProvider.bindToLifecycle(
-                        MainActivity.this,
-                        selector,
-                        preview,
-                        videoCapture
-                    );
-
-                    ZoomState zoomState =
-                        activeCamera.getCameraInfo().getZoomState().getValue();
-                    if (zoomState != null) {
-                        float clamped = Math.min(
-                            zoomState.getMaxZoomRatio(),
-                            Math.max(zoomState.getMinZoomRatio(), requestedZoomRatio)
-                        );
-                        activeCamera.getCameraControl().setZoomRatio(clamped);
-                    }
-                } catch (Exception ignored) {
-                    // Fall back cleanly if CameraX binding fails on device.
-                }
-            },
-            ContextCompat.getMainExecutor(this)
-        );
     }
 }

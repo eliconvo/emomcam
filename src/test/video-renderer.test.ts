@@ -69,78 +69,94 @@ describe("video portrait zoom and overlay renderer", () => {
     });
   });
 
-  it("burns the time overlay and a small lower-right EMOMCAM logo onto the final video canvas", () => {
-    const textCalls: Array<{ text: string; x: number; y: number }> = [];
-    const boxCalls: Array<{ x: number; y: number; w: number; h: number }> = [];
+  it("burns the timer overlay in the upper left with NEXT below the time and a lower-right EMOMCAM logo", () => {
+    const runOverlayCase = (timerDisplayMode: "total" | "rounds") => {
+      const textCalls: Array<{ text: string; x: number; y: number }> = [];
+      const boxCalls: Array<{ x: number; y: number; w: number; h: number }> = [];
 
-    const mockCtx = {
-      fillStyle: "",
-      strokeStyle: "",
-      lineWidth: 1,
-      font: "",
-      textAlign: "left",
-      textBaseline: "alphabetic",
-      shadowColor: "",
-      shadowBlur: 0,
-      shadowOffsetY: 0,
-      save: vi.fn(),
-      restore: vi.fn(),
-      translate: vi.fn(),
-      rotate: vi.fn(),
-      beginPath: vi.fn(),
-      arc: vi.fn(),
-      fill: vi.fn(),
-      stroke: vi.fn(),
-      fillRect: vi.fn((x: number, y: number, w: number, h: number) => {
-        boxCalls.push({ x, y, w, h });
-      }),
-      roundRect: vi.fn((x: number, y: number, w: number, h: number) => {
-        if (w > 200) {
+      const mockCtx = {
+        fillStyle: "",
+        strokeStyle: "",
+        lineWidth: 1,
+        font: "",
+        textAlign: "left",
+        textBaseline: "alphabetic",
+        shadowColor: "",
+        shadowBlur: 0,
+        shadowOffsetY: 0,
+        save: vi.fn(),
+        restore: vi.fn(),
+        translate: vi.fn(),
+        rotate: vi.fn(),
+        beginPath: vi.fn(),
+        arc: vi.fn(),
+        fill: vi.fn(),
+        stroke: vi.fn(),
+        fillRect: vi.fn((x: number, y: number, w: number, h: number) => {
           boxCalls.push({ x, y, w, h });
-        }
-      }),
-      measureText: vi.fn((text: string) => ({ width: text.length * 16 })),
-      fillText: vi.fn((text: string, x: number, y: number) => {
-        textCalls.push({ text, x, y });
-      }),
-    } as unknown as CanvasRenderingContext2D;
+        }),
+        roundRect: vi.fn((x: number, y: number, w: number, h: number) => {
+          if (w > 200) {
+            boxCalls.push({ x, y, w, h });
+          }
+        }),
+        measureText: vi.fn((text: string) => ({ width: text.length * 16 })),
+        fillText: vi.fn((text: string, x: number, y: number) => {
+          textCalls.push({ text, x, y });
+        }),
+      } as unknown as CanvasRenderingContext2D;
 
-    drawRecordingOverlay(
-      mockCtx,
-      1080,
-      1920,
-      {
-        phase: "recording",
-        elapsedMilliseconds: 15_250,
-        intervalSeconds: 15,
-        countdownRemaining: 10,
-        timerDisplayMode: "rounds",
-        beepsEnabled: true,
-      },
-      {
-        overlayFill: "rgba(19, 22, 29, 0.86)",
-        foreground: "#f9faf6",
-        accent: "#a5f046",
-      },
-    );
+      drawRecordingOverlay(
+        mockCtx,
+        1080,
+        1920,
+        {
+          phase: "recording",
+          elapsedMilliseconds: 15_250,
+          intervalSeconds: 15,
+          countdownRemaining: 10,
+          timerDisplayMode,
+          beepsEnabled: true,
+        },
+        {
+          overlayFill: "rgba(19, 22, 29, 0.86)",
+          foreground: "#f9faf6",
+          accent: "#a5f046",
+        },
+      );
 
-    const overlayCard = boxCalls[0];
-    expect(overlayCard).toBeDefined();
+      return { overlayCard: boxCalls[0], textCalls };
+    };
 
-    const roundLabel = textCalls.find((c) => c.text === "ROUND 2");
-    const timerDigits = textCalls.find((c) => c.text === "00:14:75");
-    const emomText = textCalls.find((c) => c.text === "EMOM");
-    const camText = textCalls.find((c) => c.text === "CAM");
+    const totalRun = runOverlayCase("total");
+    expect(totalRun.overlayCard).toBeDefined();
+    expect(totalRun.overlayCard!.x).toBeLessThan(1080 * 0.1);
+    expect(totalRun.overlayCard!.y).toBeLessThan(1920 * 0.1);
+    expect(totalRun.overlayCard!.w).toBeLessThan(1080 * 0.6);
+
+    const totalLabel = totalRun.textCalls.find((c) => c.text === "TOTAL TIME");
+    const totalDigits = totalRun.textCalls.find((c) => c.text === "00:15:25");
+    const nextLine = totalRun.textCalls.find((c) => c.text.startsWith("NEXT "));
+    expect(totalLabel).toBeDefined();
+    expect(totalDigits).toBeDefined();
+    expect(nextLine).toBeDefined();
+    expect(totalDigits!.y).toBeGreaterThan(totalLabel!.y);
+    expect(nextLine!.y).toBeGreaterThan(totalDigits!.y);
+
+    const roundsRun = runOverlayCase("rounds");
+    const roundLabel = roundsRun.textCalls.find((c) => c.text === "ROUND 2");
+    const roundDigits = roundsRun.textCalls.find((c) => c.text === "00:14:75");
+    const roundTotalLine = roundsRun.textCalls.find((c) => c.text === "TOTAL 00:15:25");
+    const emomText = roundsRun.textCalls.find((c) => c.text === "EMOM");
+    const camText = roundsRun.textCalls.find((c) => c.text === "CAM");
 
     expect(roundLabel).toBeDefined();
-    expect(timerDigits).toBeDefined();
+    expect(roundDigits).toBeDefined();
+    expect(roundTotalLine).toBeDefined();
+    expect(roundTotalLine!.y).toBeGreaterThan(roundDigits!.y);
     expect(emomText).toBeDefined();
     expect(camText).toBeDefined();
-
-    // Logo sits on the lower right underneath the time overlay card
-    const cardBottom = overlayCard!.y + overlayCard!.h;
-    expect(emomText!.y).toBeGreaterThan(cardBottom);
-    expect(camText!.y).toBeGreaterThan(cardBottom);
+    expect(emomText!.y).toBeGreaterThan(1920 * 0.9);
     expect(emomText!.x).toBeGreaterThan(1080 * 0.75);
     expect(camText!.x).toBeGreaterThan(emomText!.x);
   });

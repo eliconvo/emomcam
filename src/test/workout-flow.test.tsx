@@ -7,6 +7,7 @@ describe("Workout setup and full-screen camera flow", () => {
   const stopTrack = vi.fn();
 
   beforeEach(() => {
+    window.localStorage?.clear();
     vi.restoreAllMocks();
     stopTrack.mockReset();
 
@@ -83,6 +84,52 @@ describe("Workout setup and full-screen camera flow", () => {
     fireEvent.click(zoomThree);
     expect(zoomThree).toHaveAttribute("aria-pressed", "true");
     expect(zoomOne).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("keeps 1x selected when the browser exposes no 0.5x camera", async () => {
+    const Component = Route.options.component as React.ComponentType;
+    render(<Component />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Enable camera/i }));
+    });
+    const preview = screen.getByRole("img", { name: /Live camera preview/i });
+    expect(preview).toHaveAttribute("width", "1080");
+    expect(preview).toHaveAttribute("height", "1920");
+    expect(preview.closest("main")).toHaveClass("camera-stage-live");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "0.5x wide framing" }));
+    });
+    expect(screen.getByRole("button", { name: "1x normal framing" }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/hasn’t exposed a 0.5× lens/)).toBeInTheDocument();
+  });
+
+  it("uses the active rear camera’s hardware range when it reports 0.5x", async () => {
+    let reportedZoom = 1;
+    const applyConstraints = vi.fn(async (constraints: { zoom?: { exact: number } }) => {
+      if (constraints.zoom) reportedZoom = constraints.zoom.exact;
+    });
+    const track = {
+      stop: stopTrack,
+      applyConstraints,
+      getSettings: () => ({ deviceId: "rear", width: 2160, height: 3840, zoom: reportedZoom }),
+      getCapabilities: () => ({ zoom: { min: 0.5, max: 3 } }),
+    };
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockResolvedValue({
+      getTracks: () => [track],
+      getVideoTracks: () => [track],
+      getAudioTracks: () => [],
+    } as unknown as MediaStream);
+    const Component = Route.options.component as React.ComponentType;
+    render(<Component />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Enable camera/i }));
+    });
+    const wide = screen.getByRole("button", { name: "0.5x wide framing" });
+    await act(async () => { fireEvent.click(wide); });
+    expect(wide).toHaveAttribute("aria-pressed", "true");
+    expect(reportedZoom).toBe(0.5);
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
   });
 
   it("starts video recording immediately during the 10-second countdown and plays initial cue beep when intervals start", async () => {
@@ -543,17 +590,121 @@ describe("Workout setup and full-screen camera flow", () => {
       }),
     );
 
-    // Tapping 1x switches back to main rear-0 lens
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "1x normal framing" }));
+    // Tapping 1x switches back to main rear-0 lens and stops the prior video track first
+    stopTrack.mockClear();
+    const callOrder: string[] = [];
+    const trackedStop = vi.fn(() => callOrder.push("stop"));
+    const prevImplementation = getUserMediaMock.getMockImplementation();
+    getUserMediaMock.mockImplementation(async (constraints?: MediaStreamConstraints) => {
+      callOrder.push("getUserMedia");
+      const stream = await prevImplementation!(constraints);
+      const vTrack = stream.getVideoTracks()[0];
+      vTrack.stop = trackedStop;
+      return stream;
     });
 
-    expect(getUserMediaMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        video: expect.objectContaining({
-          deviceId: { exact: "rear-0" },
-        }),
-      }),
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Camera lenses" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Lens 1 · Main/i }));
+    });
+    expect(callOrder[0]).toBe("getUserMedia");
+
+    callOrder.length = 0;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Lens 2 · Cam 2/i }));
+    });
+    expect(callOrder.slice(0, 2)).toEqual(["stop", "getUserMedia"]);
+  });
+
+  it("recovers the working rear lens and shows an inline error when a secondary lens throws NotReadableError", async () => {
+    window.localStorage.clear();
+
+    const getUserMediaMock = vi
+      .fn()
+      .mockImplementation(async (constraints?: MediaStreamConstraints) => {
+        const videoConstraint = constraints?.video as MediaTrackConstraints | undefined;
+        const requestedDeviceId =
+          typeof videoConstraint?.deviceId === "object" && "exact" in videoConstraint.deviceId
+            ? String(videoConstraint.deviceId.exact)
+            : "rear-0";
+
+        if (requestedDeviceId === "rear-2") {
+          const err = new Error("Could not start video source");
+          err.name = "NotReadableError";
+          throw err;
+        }
+
+        const track = {
+          stop: stopTrack,
+          readyState: "live",
+          getSettings: () => ({ deviceId: requestedDeviceId, width: 2160, height: 3840, zoom: 1 }),
+          getCapabilities: () => ({
+            width: { min: 640, max: 2160 },
+            height: { min: 480, max: 3840 },
+            zoom: { min: 1, max: 5 },
+          }),
+          applyConstraints: vi.fn().mockResolvedValue(undefined),
+        };
+
+        return {
+          getTracks: () => [track],
+          getAudioTracks: () => [{ stop: stopTrack, readyState: "live" }],
+          getVideoTracks: () => [track],
+        };
+      });
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: getUserMediaMock,
+        enumerateDevices: vi.fn().mockResolvedValue([
+          {
+            deviceId: "rear-0",
+            groupId: "g1",
+            kind: "videoinput",
+            label: "camera2 0, facing back",
+          },
+          {
+            deviceId: "rear-2",
+            groupId: "g2",
+            kind: "videoinput",
+            label: "camera2 2, facing back",
+          },
+        ]),
+      },
+    });
+
+    const Component = Route.options.component as React.ComponentType;
+    render(<Component />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Enable camera/i }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Camera lenses" })).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Camera lenses" }));
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Lens 2 · Cam 2/i }));
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "That rear lens could not be opened. Restored your previous lens.",
+        ),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /^Lens 1 · Main/i })).toHaveAttribute(
+      "aria-pressed",
+      "true",
     );
   });
 });

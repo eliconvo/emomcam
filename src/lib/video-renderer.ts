@@ -3,7 +3,9 @@ import {
   getMillisecondsUntilNextBeep,
   getRoundNumber,
   getRoundRemainingMilliseconds,
+  getWorkRestStatus,
   type TimerDisplayMode,
+  type WorkoutMode,
 } from "@/lib/workout-timer";
 
 export type VideoOverlayPhase =
@@ -23,6 +25,11 @@ export interface RecordingOverlayState {
   countdownRemaining: number;
   timerDisplayMode: TimerDisplayMode;
   beepsEnabled: boolean;
+  workoutMode?: WorkoutMode;
+  restSeconds?: number;
+  targetRounds?: number | null;
+  previewReady?: boolean;
+  countdownEnabled?: boolean;
 }
 
 export interface RecordingOverlayPalette {
@@ -154,22 +161,91 @@ export function drawRecordingOverlay(
   state: RecordingOverlayState,
   palette: RecordingOverlayPalette,
 ) {
-  if (state.phase === "ready") return;
+  const ready = state.phase === "ready";
+  if (ready && !state.previewReady) return;
 
   const sideMargin = 44;
-  const cardWidth = width - sideMargin * 2;
-  const cardHeight = 164;
+  const topMargin = 44;
+  const horizontalPadding = 30;
   const logoHeight = 28;
-  const logoTopGap = 14;
   const bottomMargin = 34;
   const logoTopY = height - bottomMargin - logoHeight;
-  const overlayTop = logoTopY - logoTopGap - cardHeight;
+
+  const isRoundsOverlay = state.timerDisplayMode === "rounds";
+  const isWorkRest = state.workoutMode === "interval" && (state.restSeconds ?? 0) > 0;
+  const workRest = isWorkRest
+    ? getWorkRestStatus(state.elapsedMilliseconds, state.intervalSeconds, state.restSeconds ?? 0)
+    : null;
+  const overlayRound = workRest
+    ? workRest.round
+    : getRoundNumber(state.elapsedMilliseconds, state.intervalSeconds);
+  const roundTag =
+    state.targetRounds && state.targetRounds > 0
+      ? `ROUND ${overlayRound}/${state.targetRounds}`
+      : `ROUND ${overlayRound}`;
+  const readyLabel = state.countdownEnabled
+    ? isRoundsOverlay ? "READY · 10S · ROUND 1" : "READY · 10S COUNTDOWN"
+    : isRoundsOverlay ? "READY · ROUND 1" : "READY";
+  const overlayLabel = ready ? readyLabel :
+    state.phase === "countdown"
+      ? "STARTS IN"
+      : state.phase === "paused"
+        ? isRoundsOverlay || isWorkRest
+          ? `${isWorkRest ? `${workRest?.phase.toUpperCase()} · ` : ""}${roundTag} · PAUSED`
+          : "PAUSED"
+        : isWorkRest
+          ? `${workRest?.phase === "work" ? "WORK" : "REST"} · ${roundTag}`
+          : isRoundsOverlay
+            ? roundTag
+            : "TOTAL TIME";
+
+  const overlayClockMs = ready ? (isRoundsOverlay ? state.intervalSeconds * 1_000 : 0) :
+    state.phase === "countdown"
+      ? state.countdownRemaining * 1_000
+      : workRest
+        ? workRest.remainingMs
+        : isRoundsOverlay
+          ? getRoundRemainingMilliseconds(state.elapsedMilliseconds, state.intervalSeconds)
+          : state.elapsedMilliseconds;
+  const clockText = formatElapsedTime(overlayClockMs);
+
+  const hasSecondaryLine =
+    state.phase === "recording" && (isRoundsOverlay || isWorkRest || state.beepsEnabled);
+  const secondaryText = hasSecondaryLine
+    ? isRoundsOverlay || isWorkRest
+      ? `TOTAL ${formatElapsedTime(state.elapsedMilliseconds)}`
+      : `NEXT ${formatElapsedTime(
+          getMillisecondsUntilNextBeep(state.elapsedMilliseconds, state.intervalSeconds),
+        )}`
+    : null;
+
+  const labelFont = '700 24px "Roboto Mono", ui-monospace, monospace';
+  const clockFont = '700 72px "Roboto Mono", ui-monospace, monospace';
+  const canMeasure = typeof context.measureText === "function";
+
+  let maxContentWidth = 360;
+  if (canMeasure) {
+    context.font = labelFont;
+    const labelWidth = context.measureText(overlayLabel).width;
+    const secondaryWidth = secondaryText ? context.measureText(secondaryText).width : 0;
+    context.font = clockFont;
+    const clockWidth = context.measureText(clockText).width;
+    maxContentWidth = Math.max(labelWidth, secondaryWidth, clockWidth);
+  }
+
+  const cardWidth = Math.min(
+    width - sideMargin * 2 - 64,
+    Math.max(410, Math.ceil(maxContentWidth + horizontalPadding * 2)),
+  );
+  const cardHeight = secondaryText ? 184 : 144;
+  const overlayLeft = sideMargin;
+  const overlayTop = topMargin;
 
   context.save();
   context.fillStyle = palette.overlayFill;
   const drewRoundedCard = drawRoundedBox(
     context,
-    sideMargin,
+    overlayLeft,
     overlayTop,
     cardWidth,
     cardHeight,
@@ -181,48 +257,23 @@ export function drawRecordingOverlay(
     context.stroke();
   }
 
-  const isRoundsOverlay = state.timerDisplayMode === "rounds";
-  const overlayRound = getRoundNumber(state.elapsedMilliseconds, state.intervalSeconds);
-  const overlayLabel =
-    state.phase === "countdown"
-      ? "STARTS IN"
-      : state.phase === "paused"
-        ? isRoundsOverlay
-          ? `ROUND ${overlayRound} · PAUSED`
-          : "PAUSED"
-        : isRoundsOverlay
-          ? `ROUND ${overlayRound}`
-          : "TOTAL TIME";
-
-  const overlayClockMs =
-    state.phase === "countdown"
-      ? state.countdownRemaining * 1_000
-      : isRoundsOverlay
-        ? getRoundRemainingMilliseconds(state.elapsedMilliseconds, state.intervalSeconds)
-        : state.elapsedMilliseconds;
-
   context.textBaseline = "alphabetic";
   context.fillStyle = palette.accent;
-  context.font = '700 25px "Roboto Mono", ui-monospace, monospace';
+  context.font = labelFont;
   context.textAlign = "left";
-  context.fillText(overlayLabel, sideMargin + 34, overlayTop + 46);
-
-  if (state.phase === "recording" && (isRoundsOverlay || state.beepsEnabled)) {
-    const secondaryText = isRoundsOverlay
-      ? `TOTAL ${formatElapsedTime(state.elapsedMilliseconds)}`
-      : `NEXT ${formatElapsedTime(
-          getMillisecondsUntilNextBeep(state.elapsedMilliseconds, state.intervalSeconds),
-        )}`;
-    context.fillStyle = "rgba(244, 245, 240, 0.72)";
-    context.font = '700 24px "Roboto Mono", ui-monospace, monospace';
-    context.textAlign = "right";
-    context.fillText(secondaryText, width - sideMargin - 34, overlayTop + 46);
-  }
+  context.fillText(overlayLabel, overlayLeft + horizontalPadding, overlayTop + 44);
 
   context.fillStyle = palette.foreground;
-  context.font = '700 84px "Roboto Mono", ui-monospace, monospace';
+  context.font = clockFont;
   context.textAlign = "left";
-  context.fillText(formatElapsedTime(overlayClockMs), sideMargin + 32, overlayTop + 136);
+  context.fillText(clockText, overlayLeft + horizontalPadding - 2, overlayTop + 118);
+
+  if (secondaryText) {
+    context.fillStyle = "rgba(244, 245, 240, 0.76)";
+    context.font = labelFont;
+    context.textAlign = "left";
+    context.fillText(secondaryText, overlayLeft + horizontalPadding, overlayTop + 158);
+  }
   context.restore();
 
   if (state.phase === "recording" || state.phase === "countdown") {
@@ -234,5 +285,5 @@ export function drawRecordingOverlay(
     context.restore();
   }
 
-  drawSmallEmomcamLogo(context, width - sideMargin, logoTopY, palette.foreground, palette.accent);
+  if (!ready) drawSmallEmomcamLogo(context, width - sideMargin, logoTopY, palette.foreground, palette.accent);
 }

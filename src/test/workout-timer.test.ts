@@ -8,6 +8,8 @@ import {
   getMillisecondsUntilNextBeep,
   getRoundNumber,
   getRoundRemainingMilliseconds,
+  getWorkRestStatus,
+  isTargetRoundsComplete,
   SUGGESTED_INTERVALS_SECONDS,
 } from "@/lib/workout-timer";
 
@@ -54,5 +56,29 @@ describe("workout interval timing", () => {
 
   it("suggests the requested 15, 20, 30, and 60 second intervals", () => {
     expect(SUGGESTED_INTERVALS_SECONDS).toEqual([15, 20, 30, 60]);
+  });
+
+  it("tracks work/rest intervals and target round completion", () => {
+    expect(getWorkRestStatus(0, 40, 20)).toEqual({
+      phase: "work",
+      round: 1,
+      remainingMs: 40_000,
+      phaseTotalMs: 40_000,
+    });
+    expect(getWorkRestStatus(45_000, 40, 20)).toEqual({
+      phase: "rest",
+      round: 1,
+      remainingMs: 15_000,
+      phaseTotalMs: 20_000,
+    });
+    expect(getWorkRestStatus(60_000, 40, 20)).toEqual({
+      phase: "work",
+      round: 2,
+      remainingMs: 40_000,
+      phaseTotalMs: 40_000,
+    });
+    expect(isTargetRoundsComplete(179_999, 60, 3)).toBe(false);
+    expect(isTargetRoundsComplete(180_000, 60, 3)).toBe(true);
+    expect(isTargetRoundsComplete(300_000, 60, null)).toBe(false);
   });
 });

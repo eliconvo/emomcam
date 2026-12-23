@@ -4,6 +4,61 @@ export const COUNTDOWN_DURATION_SECONDS = 10;
 export const SUGGESTED_INTERVALS_SECONDS = [15, 20, 30, 60] as const;
 
 export type TimerDisplayMode = "total" | "rounds";
+export type WorkoutMode = "emom" | "interval";
+
+export interface WorkRestStatus {
+  phase: "work" | "rest";
+  round: number;
+  remainingMs: number;
+  phaseTotalMs: number;
+}
+
+export function getWorkRestStatus(
+  elapsedMilliseconds: number,
+  workSeconds: number,
+  restSeconds: number,
+): WorkRestStatus {
+  const safeWorkSec = Math.max(1, Number.isFinite(workSeconds) ? workSeconds : 1);
+  const safeRestSec = Math.max(0, Number.isFinite(restSeconds) ? restSeconds : 0);
+  const cycleMs = (safeWorkSec + safeRestSec) * 1_000;
+  const workMs = safeWorkSec * 1_000;
+  const safeElapsed = Math.max(0, Number.isFinite(elapsedMilliseconds) ? elapsedMilliseconds : 0);
+  const round = Math.floor(safeElapsed / cycleMs) + 1;
+  const withinCycle = safeElapsed % cycleMs;
+
+  if (withinCycle < workMs || safeRestSec === 0) {
+    return {
+      phase: "work",
+      round,
+      remainingMs: workMs - withinCycle,
+      phaseTotalMs: workMs,
+    };
+  }
+
+  return {
+    phase: "rest",
+    round,
+    remainingMs: cycleMs - withinCycle,
+    phaseTotalMs: safeRestSec * 1_000,
+  };
+}
+
+export function isTargetRoundsComplete(
+  elapsedMilliseconds: number,
+  cycleSeconds: number,
+  targetRounds: number | null,
+): boolean {
+  if (
+    targetRounds === null ||
+    !Number.isFinite(targetRounds) ||
+    targetRounds <= 0 ||
+    !Number.isFinite(cycleSeconds) ||
+    cycleSeconds <= 0
+  ) {
+    return false;
+  }
+  return Math.max(0, elapsedMilliseconds) >= targetRounds * cycleSeconds * 1_000;
+}
 
 export function getCountdownRemainingSeconds(
   elapsedMilliseconds: number,

@@ -19,6 +19,7 @@ export interface CameraStreamCapabilities {
   currentZoom: number | null;
 }
 
+const ULTRA_WIDE_LABEL = /ultra[\s-]?wide|0[.,][56]\s*[x×]/i;
 const LENS_PRESET_STORAGE_KEY = "emomcam.lensMap.v1";
 
 export function loadLensPresetMap(): LensPresetMap {
@@ -66,7 +67,7 @@ export function clearLensPresetMap(): void {
 
 export function formatCameraLensLabel(rawLabel: string, rearIndex: number): string {
   const trimmed = rawLabel.trim();
-  if (/ultra[\s-]?wide|0\.5x/i.test(trimmed)) {
+  if (ULTRA_WIDE_LABEL.test(trimmed)) {
     return `Lens ${rearIndex + 1} · Ultra-Wide`;
   }
   if (/tele|telephoto|periscope|3x|5x|10x/i.test(trimmed)) {
@@ -100,7 +101,7 @@ export function filterRearCameraLenses(devices: MediaDeviceInfo[]): DetectedCame
     label: formatCameraLensLabel(device.label, index),
     rawLabel: device.label,
     isFront: /front|user|selfie|facetime|facing front/i.test(device.label),
-    isLikelyUltraWide: /ultra[\s-]?wide|0\.5x/i.test(device.label),
+    isLikelyUltraWide: ULTRA_WIDE_LABEL.test(device.label),
     isLikelyTelephoto: /tele|telephoto|periscope|3x|5x/i.test(device.label),
   }));
 }
@@ -118,7 +119,7 @@ export function resolveRearLensForZoom(
   }
 
   if (zoomLevel === 0.5) {
-    const ultraWide = lenses.find((lens) => lens.isLikelyUltraWide);
+    const ultraWide = lenses.find((lens) => !lens.isFront && lens.isLikelyUltraWide);
     if (ultraWide) return ultraWide.deviceId;
   }
 
@@ -136,11 +137,13 @@ export function resolveRearLensForZoom(
     const boundThree = presetMap["3"];
     if (
       currentDeviceId &&
-      (currentDeviceId === boundHalf || currentDeviceId === boundThree) &&
+      (currentDeviceId === boundHalf || currentDeviceId === boundThree ||
+        lenses.some((lens) => lens.deviceId === currentDeviceId &&
+          (lens.isLikelyUltraWide || lens.isLikelyTelephoto))) &&
       lenses.length > 0
     ) {
       const defaultMain =
-        lenses.find((lens) => !lens.isLikelyUltraWide && !lens.isLikelyTelephoto) ?? lenses[0];
+        lenses.find((lens) => !lens.isFront && !lens.isLikelyUltraWide && !lens.isLikelyTelephoto);
       return defaultMain?.deviceId ?? null;
     }
   }
@@ -175,6 +178,40 @@ export function readTrackCapabilities(
   };
 }
 
+export async function applyCameraZoom(
+  track: MediaStreamTrack,
+  target: number,
+): Promise<number | null> {
+  const { advanced = [], ...existing } = track.getConstraints?.() ?? {};
+  const retainedAdvanced = advanced.map((entry) => {
+    const copy = { ...entry } as MediaTrackConstraintSet & { zoom?: unknown };
+    delete copy.zoom;
+    return copy;
+  });
+  const settings = () => readTrackCapabilities(track).currentZoom;
+  // Retain resolution and device selection when changing zoom.
+  try {
+    await track.applyConstraints({
+      ...existing,
+      advanced: retainedAdvanced,
+      zoom: { exact: target },
+    } as MediaTrackConstraints);
+    const actual = settings();
+    if (actual !== null && Math.abs(actual - target) < 0.06) return actual;
+  } catch {
+    // Some WebViews only accept zoom in an advanced constraint set.
+  }
+  try {
+    await track.applyConstraints({
+      ...existing,
+      advanced: [...retainedAdvanced, { zoom: target } as MediaTrackConstraintSet],
+    });
+  } catch {
+    // Rejected or silently ignored requests are not confirmed hardware zoom.
+  }
+  return settings();
+}
+
 export function formatCapabilitySummary(caps: CameraStreamCapabilities): string {
   const maxDim = Math.max(caps.width, caps.height);
   const resTag =
@@ -206,10 +243,16 @@ export async function upgradeTrackToMaxPortraitResolution(track: MediaStreamTrac
 
   if (maxWidth <= 0 || maxHeight <= 0) return;
 
-  // Prefer UHD 4K (up to 3840 on long edge) to preserve crisp detail under 3x zoom.
-  const isPortraitStream = currentHeight >= currentWidth || maxHeight >= maxWidth;
-  const targetWidth = isPortraitStream ? Math.min(maxWidth, 2160) : Math.min(maxWidth, 3840);
-  const targetHeight = isPortraitStream ? Math.min(maxHeight, 3840) : Math.min(maxHeight, 2160);
+  // Prefer UHD 4K (up to 3840 on the long edge) to preserve crisp detail under 3x zoom.
+  const maxLongEdge = Math.max(maxWidth, maxHeight);
+  const currentLongEdge = Math.max(currentWidth, currentHeight);
+  if (currentLongEdge >= Math.min(maxLongEdge, 3840)) {
+    return;
+  }
+
+  const capsArePortrait = maxHeight >= maxWidth;
+  const targetWidth = capsArePortrait ? Math.min(maxWidth, 2160) : Math.min(maxWidth, 3840);
+  const targetHeight = capsArePortrait ? Math.min(maxHeight, 3840) : Math.min(maxHeight, 2160);
 
   if (targetWidth <= currentWidth && targetHeight <= currentHeight) {
     return;

@@ -1,8 +1,1 @@
-{
-  "name": "emomcam",
-  "description": "A portrait workout camera for interval sessions with a 10-second start countdown and on-video timing.",
-  "requestFramePermissions": [
-    "camera",
-    "microphone"
-  ]
-}
+{"name":"emomcam","description":"A portrait workout camera for interval sessions with a 10-second start countdown and on-video timing.","requestFramePermissions":["camera","microphone"]}
